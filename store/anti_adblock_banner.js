@@ -1,6 +1,13 @@
 (function () {
   'use strict';
 
+  // Neutralize Google Funding Choices / Ad Blocking Recovery API if present
+  try {
+    window.googlefc = window.googlefc || {};
+    window.googlefc.callbackQueue = window.googlefc.callbackQueue || [];
+    window.googlefc.controlledMessagingFunction = function () {};
+  } catch (_) {}
+
   const CONFIG = {
     phrases: [
       'you are seeing this message because ad or script blocking software is interfering with this page',

@@ -271,7 +271,10 @@ object AdBlocker {
         "/gampad/ads",
         "prebid.min.js",
         "/ads/ad-unit",
-        "amazon-adsystem.com/aax2"
+        "amazon-adsystem.com/aax2",
+        "fundingchoices",
+        "ad-blocking-recovery",
+        "error-protection"
     )
 
     private val COMMON_ADS = setOf(
@@ -279,9 +282,13 @@ object AdBlocker {
         "googlesyndication.com",
         "googleadservices.com",
         "adservice.google.com",
+        "fundingchoicesmessages.google.com",
         "googletagservices.com",
         "googletagmanager.com",
         "google-analytics.com",
+        "getadmiral.com",
+        "admiral.io",
+        "blockadblock.com",
         "amazon-adsystem.com",
         "adnxs.com",
         "adsrvr.org",
