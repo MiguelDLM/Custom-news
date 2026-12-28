@@ -1,12 +1,22 @@
 package com.museovirtualnacional.strogoff.data.repository
 
+import android.content.Context
 import com.museovirtualnacional.strogoff.data.local.dao.ScriptDao
 import com.museovirtualnacional.strogoff.data.local.entity.ScriptEntity
 import kotlinx.coroutines.flow.Flow
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.URLEncoder
-import kotlin.text.Regex
+
+data class StoreScriptItem(
+    val id: String,
+    val name: String,
+    val domain: String,
+    val version: String,
+    val description: String = "",
+    val code: String = "",
+    val codeUrl: String = ""
+)
 
 // Minimal GreasyFork integration: search and fetch script code. This implementation
 // tries the public search HTML and a few known code endpoints. It's best-effort and
@@ -182,5 +192,85 @@ class ScriptRepository(private val scriptDao: ScriptDao) {
     // DAO helper
     suspend fun getScriptForDomain(domain: String): ScriptEntity? {
         return scriptDao.getScriptByDomain(domain)
+    }
+
+    companion object {
+        const val STORE_MANIFEST_URL =
+            "https://raw.githubusercontent.com/MiguelDLM/Custom-news/main/store/scripts.json"
+    }
+
+    /**
+     * Fetches the curated custom script store from GitHub, falling back to the
+     * bundled `assets/store_scripts.json` when offline or before the remote
+     * manifest is published.
+     */
+    fun fetchScriptStore(context: Context): List<StoreScriptItem> {
+        val remoteJson = try {
+            val req = Request.Builder()
+                .url(STORE_MANIFEST_URL)
+                .header("User-Agent", "NewsReaderScriptable/1.0")
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string() else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+
+        val jsonToParse = remoteJson?.takeIf { it.isNotBlank() } ?: try {
+            context.assets.open("store_scripts.json").bufferedReader().use { it.readText() }
+        } catch (_: Exception) {
+            return emptyList()
+        }
+
+        return parseStoreJson(jsonToParse)
+    }
+
+    private fun parseStoreJson(json: String): List<StoreScriptItem> {
+        return try {
+            val gson = com.google.gson.Gson()
+            val type = object : com.google.gson.reflect.TypeToken<List<Map<String, Any>>>() {}.type
+            val list: List<Map<String, Any>> = gson.fromJson(json, type)
+            list.mapNotNull { item ->
+                val id = (item["id"] as? String)?.trim().orEmpty()
+                val name = (item["name"] as? String)?.trim().orEmpty()
+                val domain = (item["domain"] as? String)?.trim().orEmpty()
+                if (id.isEmpty() || name.isEmpty() || domain.isEmpty()) return@mapNotNull null
+                StoreScriptItem(
+                    id = id,
+                    name = name,
+                    domain = domain,
+                    version = (item["version"] as? String)?.trim() ?: "1.0.0",
+                    description = (item["description"] as? String)?.trim().orEmpty(),
+                    code = (item["code"] as? String).orEmpty(),
+                    codeUrl = (item["code_url"] as? String)?.trim().orEmpty()
+                )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun installStoreScript(item: StoreScriptItem): Boolean {
+        val jsCode = item.code.takeIf { it.isNotBlank() } ?: if (item.codeUrl.isNotBlank()) {
+            try {
+                val req = Request.Builder()
+                    .url(item.codeUrl)
+                    .header("User-Agent", "NewsReaderScriptable/1.0")
+                    .get()
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) resp.body?.string() else null
+                }
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
+
+        if (jsCode.isNullOrBlank()) return false
+        addOrUpdateScript(item.domain, jsCode)
+        return true
     }
 }

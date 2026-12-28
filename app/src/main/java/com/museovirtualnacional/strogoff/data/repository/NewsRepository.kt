@@ -9,19 +9,46 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.museovirtualnacional.strogoff.R
 import com.museovirtualnacional.strogoff.data.local.dao.ArticleDao
+import com.museovirtualnacional.strogoff.data.local.dao.ExplicitRuleDao
 import com.museovirtualnacional.strogoff.data.local.dao.FeedDao
+import com.museovirtualnacional.strogoff.data.local.dao.InteractionEventDao
 import com.museovirtualnacional.strogoff.data.local.entity.ArticleEntity
+import com.museovirtualnacional.strogoff.data.local.entity.ExplicitRuleEntity
 import com.museovirtualnacional.strogoff.data.local.entity.FeedEntity
+import com.museovirtualnacional.strogoff.data.local.entity.InteractionEventEntity
+import com.museovirtualnacional.strogoff.domain.model.Article
+import com.museovirtualnacional.strogoff.domain.recommendation.FeedFocusMode
+import com.museovirtualnacional.strogoff.domain.recommendation.SourceRecommendation
+import com.museovirtualnacional.strogoff.domain.recommendation.SourceRecommenderEngine
+import com.museovirtualnacional.strogoff.domain.recommendation.StoryCluster
+import com.museovirtualnacional.strogoff.domain.recommendation.StoryClusterEngine
+import com.museovirtualnacional.strogoff.domain.recommendation.UserProfile
+import com.museovirtualnacional.strogoff.domain.recommendation.UserProfileEngine
+import coil.Coil
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import com.museovirtualnacional.strogoff.util.DateUtils
+import com.museovirtualnacional.strogoff.util.KeywordMatcher
+import com.museovirtualnacional.strogoff.util.NetworkUtils
 import com.museovirtualnacional.strogoff.util.RssParser
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import com.museovirtualnacional.strogoff.data.local.dao.SearchHistoryDao
 import com.museovirtualnacional.strogoff.data.local.entity.SearchHistoryEntity
 
@@ -42,17 +69,374 @@ class NewsRepository(
     private val rssParser: RssParser,
     private val settingsRepository: SettingsRepository,
     private val context: Context,
-    private val searchHistoryDao: SearchHistoryDao // Add this
+    private val searchHistoryDao: SearchHistoryDao,
+    private val interactionEventDao: InteractionEventDao,
+    private val explicitRuleDao: ExplicitRuleDao
 ) {
-    // Hidden tabs removed from settings repository; maintain empty set for compatibility
-    val hiddenTabs: Flow<Set<String>> = settingsRepository.tabOrder.map { emptySet<String>() }
-    val whitelist: Flow<Set<String>> = settingsRepository.keywordWhitelist
     val tabOrder: Flow<List<String>> = settingsRepository.tabOrder
+    val feedFocusMode: Flow<FeedFocusMode> = settingsRepository.feedFocusMode.map { FeedFocusMode.fromKey(it) }
+    val explicitRules: Flow<List<ExplicitRuleEntity>> = explicitRuleDao.getAllRules()
     
     val allFeeds: Flow<List<FeedEntity>> = feedDao.getAllFeeds()
     val searchHistory: Flow<List<SearchHistoryEntity>> = searchHistoryDao.getRecentSearches()
     val brokenFeeds: Flow<Set<String>> = settingsRepository.brokenFeeds
     val feedspotToken: Flow<String> = settingsRepository.feedspotToken
+
+    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    @Volatile
+    private var cachedSourceRecommendations: List<SourceRecommendation>? = null
+
+    val savedArticles: StateFlow<List<ArticleEntity>> = articleDao.getSavedArticles()
+        .stateIn(repoScope, SharingStarted.WhileSubscribed(60_000L), emptyList())
+
+    suspend fun setFeedFocusMode(mode: FeedFocusMode) {
+        settingsRepository.setFeedFocusMode(mode.toKey())
+    }
+
+    fun getSavedArticles(): Flow<List<ArticleEntity>> = savedArticles
+
+    suspend fun getArticleByLink(link: String): ArticleEntity? = withContext(Dispatchers.IO) {
+        articleDao.getArticleByLink(link)
+    }
+
+    suspend fun toggleSaveArticle(articleId: Long, currentlySaved: Boolean) {
+        withContext(Dispatchers.IO) {
+            val newSaved = !currentlySaved
+            articleDao.setSaved(articleId, newSaved)
+            val article = articleDao.getAllArticlesOnce().firstOrNull { it.id == articleId }
+            interactionEventDao.insertEvent(
+                InteractionEventEntity(
+                    articleId = articleId,
+                    feedId = article?.feedId,
+                    articleLink = article?.link,
+                    eventType = if (newSaved) "SAVE" else "UNSAVE",
+                    payload = article?.title
+                )
+            )
+            cachedSourceRecommendations = null
+        }
+    }
+
+    suspend fun toggleSaveArticleByLink(link: String): Boolean = withContext(Dispatchers.IO) {
+        val article = articleDao.getArticleByLink(link) ?: return@withContext false
+        val newSaved = !article.isSaved
+        articleDao.setSaved(article.id, newSaved)
+        interactionEventDao.insertEvent(
+            InteractionEventEntity(
+                articleId = article.id,
+                feedId = article.feedId,
+                articleLink = article.link,
+                eventType = if (newSaved) "SAVE" else "UNSAVE",
+                payload = article.title
+            )
+        )
+        cachedSourceRecommendations = null
+        newSaved
+    }
+
+    suspend fun recordArticleOpen(link: String) {
+        withContext(Dispatchers.IO) {
+            articleDao.markReadByLink(link)
+            val article = articleDao.getArticleByLink(link)
+            interactionEventDao.insertEvent(
+                InteractionEventEntity(
+                    articleId = article?.id,
+                    feedId = article?.feedId,
+                    articleLink = link,
+                    eventType = "OPEN",
+                    payload = article?.title
+                )
+            )
+        }
+    }
+
+    suspend fun recordArticleReadSession(link: String, dwellTimeMs: Long) {
+        withContext(Dispatchers.IO) {
+            val article = articleDao.getArticleByLink(link)
+            val eventType = when {
+                dwellTimeMs < 8_000L -> "BOUNCE"
+                dwellTimeMs >= 25_000L -> "READ"
+                else -> return@withContext
+            }
+            if (eventType == "READ") {
+                articleDao.markReadByLink(link)
+            }
+            interactionEventDao.insertEvent(
+                InteractionEventEntity(
+                    articleId = article?.id,
+                    feedId = article?.feedId,
+                    articleLink = link,
+                    eventType = eventType,
+                    dwellTimeMs = dwellTimeMs,
+                    payload = article?.title
+                )
+            )
+            if (eventType == "READ") {
+                cachedSourceRecommendations = null
+            }
+        }
+    }
+
+    suspend fun recordShareArticle(link: String) {
+        withContext(Dispatchers.IO) {
+            val article = articleDao.getArticleByLink(link)
+            interactionEventDao.insertEvent(
+                InteractionEventEntity(
+                    articleId = article?.id,
+                    feedId = article?.feedId,
+                    articleLink = link,
+                    eventType = "SHARE",
+                    payload = article?.title
+                )
+            )
+        }
+    }
+
+    suspend fun boostSource(feedId: Int) {
+        withContext(Dispatchers.IO) {
+            explicitRuleDao.upsertRule(
+                ExplicitRuleEntity(targetType = "SOURCE", targetValue = feedId.toString(), sentiment = 1)
+            )
+            interactionEventDao.insertEvent(
+                InteractionEventEntity(feedId = feedId, eventType = "BOOST_SOURCE")
+            )
+            cachedSourceRecommendations = null
+        }
+    }
+
+    suspend fun muteSource(feedId: Int) {
+        withContext(Dispatchers.IO) {
+            explicitRuleDao.upsertRule(
+                ExplicitRuleEntity(targetType = "SOURCE", targetValue = feedId.toString(), sentiment = -1)
+            )
+            interactionEventDao.insertEvent(
+                InteractionEventEntity(feedId = feedId, eventType = "MUTE_SOURCE")
+            )
+            cachedSourceRecommendations = null
+        }
+    }
+
+    suspend fun boostTopic(keyword: String) {
+        val clean = keyword.trim()
+        if (clean.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            explicitRuleDao.upsertRule(
+                ExplicitRuleEntity(targetType = "KEYWORD", targetValue = clean, sentiment = 1)
+            )
+            interactionEventDao.insertEvent(
+                InteractionEventEntity(eventType = "BOOST_TOPIC", payload = clean)
+            )
+            cachedSourceRecommendations = null
+        }
+    }
+
+    suspend fun muteTopic(keyword: String) {
+        val clean = keyword.trim()
+        if (clean.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            explicitRuleDao.upsertRule(
+                ExplicitRuleEntity(targetType = "KEYWORD", targetValue = clean, sentiment = -1)
+            )
+            interactionEventDao.insertEvent(
+                InteractionEventEntity(eventType = "MUTE_TOPIC", payload = clean)
+            )
+            cachedSourceRecommendations = null
+        }
+    }
+
+    suspend fun removeExplicitRule(targetType: String, targetValue: String) {
+        withContext(Dispatchers.IO) {
+            explicitRuleDao.deleteRule(targetType, targetValue)
+            cachedSourceRecommendations = null
+        }
+    }
+
+    private fun recentEventsFlow(): Flow<List<InteractionEventEntity>> {
+        val sixtyDaysAgo = System.currentTimeMillis() - 60L * 24L * 3_600_000L
+        return interactionEventDao.getRecentEvents(sixtyDaysAgo)
+    }
+
+    @OptIn(FlowPreview::class)
+    val userProfile: StateFlow<UserProfile> = run {
+        val baseInputs = combine(
+            recentEventsFlow(),
+            articleDao.getRecentArticlesFlow(300),
+            feedDao.getAllFeeds(),
+            searchHistoryDao.getRecentSearches()
+        ) { events, articles, feeds, searches ->
+            Quad(events, articles, feeds, searches)
+        }
+        val ruleInputs = combine(
+            settingsRepository.keywordWhitelist,
+            settingsRepository.keywordBlacklist,
+            explicitRuleDao.getAllRules()
+        ) { whitelist, blacklist, rules ->
+            Triple(whitelist, blacklist, rules)
+        }
+        combine(baseInputs, ruleInputs) { (events, articles, feeds, searches), (whitelist, blacklist, rules) ->
+            Pair(Quad(events, articles, feeds, searches), Triple(whitelist, blacklist, rules))
+        }
+            .debounce(200L)
+            .map { (base, rules) ->
+                UserProfileEngine.buildProfile(
+                    events = base.first,
+                    articlesById = base.second.associateBy { it.id },
+                    feedsById = base.third.associateBy { it.id },
+                    searches = base.fourth,
+                    whitelist = rules.first,
+                    blacklist = rules.second,
+                    explicitRules = rules.third
+                )
+            }
+            .flowOn(Dispatchers.Default)
+            .stateIn(repoScope, SharingStarted.WhileSubscribed(60_000L), UserProfile.EMPTY)
+    }
+
+    @OptIn(FlowPreview::class)
+    val topStoriesClusters: StateFlow<List<StoryCluster>> = combine(
+        articleDao.getRecentArticlesFlow(250),
+        feedDao.getAllFeeds(),
+        settingsRepository.keywordBlacklist,
+        userProfile
+    ) { articles, feeds, blacklist, profile ->
+        Quad(articles, feeds, blacklist, profile)
+    }
+        .debounce(150L)
+        .map { (articles, feeds, blacklist, profile) ->
+            val filtered = filterArticles(articles, blacklist)
+            val feedsById = feeds.associateBy { it.id }
+            StoryClusterEngine.clusterArticles(
+                articles = filtered,
+                feedsById = feedsById,
+                feedAffinities = profile.feedAffinities
+            )
+        }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
+        .stateIn(repoScope, SharingStarted.WhileSubscribed(60_000L), emptyList())
+
+    @OptIn(FlowPreview::class)
+    val forYouClusters: StateFlow<List<StoryCluster>> = run {
+        val contentFlow = combine(
+            articleDao.getRecentArticlesFlow(250),
+            feedDao.getAllFeeds(),
+            userProfile
+        ) { articles, feeds, profile ->
+            Triple(articles, feeds, profile)
+        }
+        val prefFlow = combine(
+            settingsRepository.keywordWhitelist,
+            settingsRepository.keywordBlacklist,
+            explicitRuleDao.getAllRules(),
+            feedFocusMode
+        ) { whitelist, blacklist, rules, focusMode ->
+            Quad(whitelist, blacklist, rules, focusMode)
+        }
+        combine(contentFlow, prefFlow) { content, prefs -> Pair(content, prefs) }
+            .debounce(150L)
+            .map { (content, prefs) ->
+                val (articles, feeds, profile) = content
+                val (whitelist, blacklist, rules, focusMode) = prefs
+                val feedsById = feeds.associateBy { it.id }
+                val clusters = StoryClusterEngine.clusterArticles(
+                    articles = articles,
+                    feedsById = feedsById,
+                    feedAffinities = profile.feedAffinities
+                )
+                UserProfileEngine.rankForYou(
+                    clusters = clusters,
+                    profile = profile,
+                    feedsById = feedsById,
+                    whitelist = whitelist,
+                    blacklist = blacklist,
+                    explicitRules = rules,
+                    focusMode = focusMode
+                )
+            }
+            .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
+            .stateIn(repoScope, SharingStarted.WhileSubscribed(60_000L), emptyList())
+    }
+
+    fun getTopStoriesClusters(): Flow<List<StoryCluster>> = topStoriesClusters
+
+    fun getForYouClusters(): Flow<List<StoryCluster>> = forYouClusters
+
+    suspend fun getRecommendedSources(
+        forceRefresh: Boolean = false,
+        validateWithRss: Boolean = true
+    ): List<SourceRecommendation> {
+        if (!forceRefresh) {
+            cachedSourceRecommendations?.let { return it }
+        }
+        return withContext(Dispatchers.Default) {
+            val now = System.currentTimeMillis()
+            val sixtyDaysAgo = now - 60L * 24L * 3_600_000L
+            val threeDaysAgo = now - 72L * 3_600_000L
+
+            val feeds = withContext(Dispatchers.IO) { feedDao.getAllFeeds().first() }
+            val allArticles = withContext(Dispatchers.IO) { articleDao.getAllArticlesOnce() }
+            val recentArticles = withContext(Dispatchers.IO) { articleDao.getRecentArticlesSince(threeDaysAgo) }
+            val events = withContext(Dispatchers.IO) { interactionEventDao.getRecentEventsOnce(sixtyDaysAgo) }
+            val searches = withContext(Dispatchers.IO) { searchHistoryDao.getRecentSearches().first() }
+            val whitelist = settingsRepository.keywordWhitelist.first()
+            val blacklist = settingsRepository.keywordBlacklist.first()
+            val rules = withContext(Dispatchers.IO) { explicitRuleDao.getAllRulesOnce() }
+            val broken = settingsRepository.brokenFeeds.first()
+
+            val profile = UserProfileEngine.buildProfile(
+                events = events,
+                articlesById = allArticles.associateBy { it.id },
+                feedsById = feeds.associateBy { it.id },
+                searches = searches,
+                whitelist = whitelist,
+                blacklist = blacklist,
+                explicitRules = rules,
+                nowMillis = now
+            )
+
+            val candidates = SourceRecommenderEngine.selectCandidates(
+                allSuggested = suggestedFeeds,
+                subscribedFeeds = feeds,
+                brokenUrls = broken,
+                profile = profile,
+                maxCandidates = 16
+            )
+
+            val finalRecommendations = if (validateWithRss && candidates.isNotEmpty()) {
+                val topToValidate = candidates.take(8)
+                val fetchedByUrl = withContext(Dispatchers.IO) {
+                    topToValidate.map { candidate ->
+                        async {
+                            val parsed = withTimeoutOrNull(4500L) {
+                                try {
+                                    rssParser.parse(candidate.feed.url).take(10)
+                                } catch (_: Exception) {
+                                    emptyList<Article>()
+                                }
+                            } ?: emptyList()
+                            candidate.feed.url to parsed
+                        }
+                    }.awaitAll().toMap()
+                }
+                SourceRecommenderEngine.rerankWithFetchedHeadlines(
+                    candidates = candidates,
+                    fetchedHeadlinesByUrl = fetchedByUrl,
+                    existingRecentArticles = recentArticles,
+                    profile = profile,
+                    maxResults = 10
+                )
+            } else {
+                candidates.take(10)
+            }
+
+            cachedSourceRecommendations = finalRecommendations
+            finalRecommendations
+        }
+    }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     suspend fun saveSearch(query: String) {
         searchHistoryDao.insertSearch(SearchHistoryEntity(query = query))
@@ -85,7 +469,7 @@ class NewsRepository(
             if (whitelist.isEmpty()) {
                 emptyList() // Return empty if no interests defined, UI handles "Add Interests" prompt
             } else {
-                val whitelistPatterns = whitelist.map { Regex("\\b${Regex.escape(it)}\\b", RegexOption.IGNORE_CASE) }
+                val whitelistPatterns = KeywordMatcher.compilePatterns(whitelist)
                 blacklisted.filter { article ->
                     whitelistPatterns.any { pattern -> pattern.containsMatchIn(article.title) }
                 }
@@ -107,7 +491,7 @@ class NewsRepository(
     
     private fun filterArticles(articles: List<ArticleEntity>, blacklist: Set<String>): List<ArticleEntity> {
         if (blacklist.isEmpty()) return articles
-        val patterns = blacklist.map { Regex("\\b${Regex.escape(it)}\\b", RegexOption.IGNORE_CASE) }
+        val patterns = KeywordMatcher.compilePatterns(blacklist)
         return articles.filter { article ->
             patterns.none { pattern -> pattern.containsMatchIn(article.title) }
         }
@@ -128,6 +512,7 @@ class NewsRepository(
             } else {
                 // If parse succeeds and has items, insert
                 feedDao.insertFeed(FeedEntity(url = url, title = title, categories = categories, country = country))
+                cachedSourceRecommendations = null
                 syncFeeds()
                 null
             }
@@ -172,6 +557,7 @@ class NewsRepository(
 
     suspend fun deleteFeed(feed: FeedEntity) {
         feedDao.deleteFeed(feed)
+        cachedSourceRecommendations = null
     }
 
     suspend fun checkSync() {
@@ -191,55 +577,105 @@ class NewsRepository(
         }
     }
 
-    suspend fun syncFeeds() {
+    suspend fun syncFeeds(categoryFilter: String? = null) {
         withContext(Dispatchers.IO) {
-            val feeds = feedDao.getAllFeeds().first()
-            val whitelist = settingsRepository.keywordWhitelist.first()
+            // Clean up any legacy blank-title unsaved articles
+            articleDao.deleteBlankTitleArticles()
+            val isWifi = NetworkUtils.isUnmeteredWifi(context)
+            val allFeeds = feedDao.getAllFeeds().first()
+            val feeds = if (!isWifi && !categoryFilter.isNullOrBlank() &&
+                categoryFilter != "Top Stories" && categoryFilter != "For You" && categoryFilter != "Saved"
+            ) {
+                // On mobile data inside a specific category, prioritize syncing only that category's feeds
+                allFeeds.filter { feed ->
+                    feed.categories.any { it.equals(categoryFilter, ignoreCase = true) }
+                }.ifEmpty { allFeeds }
+            } else {
+                allFeeds
+            }
             val existingArticles = articleDao.getAllArticles().first().map { it.link }.toSet()
+            val newlyInserted = mutableListOf<ArticleEntity>()
 
-            val jobs = feeds.map { feed ->
-                async {
-                    try {
-                        val parsedArticles = rssParser.parse(feed.url)
-                        val newEntities = parsedArticles.filter { !existingArticles.contains(it.link) }.map { article ->
-                            ArticleEntity(
-                                feedId = feed.id,
-                                title = article.title,
-                                link = article.link,
-                                description = article.description,
-                                imageUrl = article.imageUrl,
-                                pubDate = article.pubDate,
-                                pubDateMillis = DateUtils.parseDate(article.pubDate),
-                                category = feed.categories.firstOrNull() ?: "General"
-                            )
-                        }
-                        
-                        if (newEntities.isNotEmpty()) {
-                            articleDao.insertArticles(newEntities)
+            val batchSize = if (isWifi) 8 else 3
+            feeds.chunked(batchSize).forEach { batch ->
+                val jobs = batch.map { feed ->
+                    async {
+                        try {
+                            val parsedArticles = rssParser.parse(feed.url)
+                            val newEntities = parsedArticles.filter { !existingArticles.contains(it.link) }.map { article ->
+                                ArticleEntity(
+                                    feedId = feed.id,
+                                    title = article.title,
+                                    link = article.link,
+                                    description = article.description,
+                                    imageUrl = article.imageUrl,
+                                    pubDate = article.pubDate,
+                                    pubDateMillis = DateUtils.parseDate(article.pubDate),
+                                    category = feed.categories.firstOrNull() ?: "General"
+                                )
+                            }
 
-                            // Check for notifications
-                            if (whitelist.isNotEmpty()) {
-                                val whitelistPatterns = whitelist.map { Regex("\\b${Regex.escape(it)}\\b", RegexOption.IGNORE_CASE) }
-                                newEntities.forEach { article ->
-                                    if (whitelistPatterns.any { it.containsMatchIn(article.title) }) {
-                                        notificationHelper.sendNotification(article.title, article.link)
-                                    }
+                            if (newEntities.isNotEmpty()) {
+                                articleDao.insertArticles(newEntities)
+                                synchronized(newlyInserted) {
+                                    newlyInserted.addAll(newEntities)
                                 }
                             }
+                        } catch (e: Exception) {
+                            e.printStackTrace()
                         }
-                    } catch (e: Exception) {
-                        e.printStackTrace()
                     }
                 }
+                jobs.awaitAll()
             }
-            jobs.awaitAll()
+
+            // On Wi-Fi: pre-cache thumbnails of top recent articles into Coil's disk cache
+            if (isWifi && newlyInserted.isNotEmpty()) {
+                val imageLoader = Coil.imageLoader(context)
+                newlyInserted
+                    .sortedByDescending { it.pubDateMillis }
+                    .mapNotNull { it.imageUrl?.takeIf { url -> url.isNotBlank() } }
+                    .distinct()
+                    .take(20)
+                    .forEach { imageUrl ->
+                        val req = ImageRequest.Builder(context)
+                            .data(imageUrl)
+                            .size(320, 320)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .memoryCachePolicy(CachePolicy.DISABLED)
+                            .build()
+                        imageLoader.enqueue(req)
+                    }
+            }
+
+            if (newlyInserted.isNotEmpty()) {
+                NewsNotificationCoordinator.evaluateAndNotify(
+                    context = context,
+                    settingsRepository = settingsRepository,
+                    articleDao = articleDao,
+                    feedDao = feedDao
+                )
+            }
         }
     }
     
     private val notificationHelper = NotificationHelper(context)
 
     suspend fun hideArticle(articleId: Long) {
-        articleDao.hideArticle(articleId)
+        withContext(Dispatchers.IO) {
+            val article = articleDao.getAllArticlesOnce().firstOrNull { it.id == articleId }
+            articleDao.hideArticle(articleId)
+            interactionEventDao.insertEvent(
+                InteractionEventEntity(
+                    articleId = articleId,
+                    feedId = article?.feedId,
+                    articleLink = article?.link,
+                    eventType = "HIDE",
+                    payload = article?.title
+                )
+            )
+            cachedSourceRecommendations = null
+        }
     }
 
     suspend fun search(query: String): List<ArticleEntity> {

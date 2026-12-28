@@ -1,7 +1,9 @@
 package com.museovirtualnacional.strogoff.data.repository
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -30,6 +32,17 @@ class SettingsRepository(private val context: Context) {
         val BROKEN_FEEDS_KEY = stringSetPreferencesKey("broken_feeds")
         val TEXT_SIZE_KEY = stringPreferencesKey("text_size") // small, medium, large, extra_large
         val FEEDSPOT_TOKEN_KEY = stringPreferencesKey("feedspot_token")
+        val FEED_FOCUS_MODE_KEY = stringPreferencesKey("feed_focus_mode") // focus, balanced, all
+
+        // Notifications & Data Saver
+        val NOTIF_MORNING_ENABLED_KEY = booleanPreferencesKey("notif_morning_enabled")
+        val NOTIF_MORNING_HOUR_KEY = intPreferencesKey("notif_morning_hour")
+        val NOTIF_VIRAL_ENABLED_KEY = booleanPreferencesKey("notif_viral_enabled")
+        val NOTIF_TOPICS_ENABLED_KEY = booleanPreferencesKey("notif_topics_enabled")
+        val NOTIF_WIFI_ONLY_KEY = booleanPreferencesKey("notif_wifi_only")
+        val NOTIF_LAST_MORNING_DATE_KEY = stringPreferencesKey("notif_last_morning_date")
+        val NOTIF_LAST_ALERT_AT_KEY = longPreferencesKey("notif_last_alert_at")
+        val NOTIF_SENT_KEYS_KEY = stringSetPreferencesKey("notif_sent_keys")
     }
 
     val textSize: Flow<Float> = context.dataStore.data.map { preferences ->
@@ -96,6 +109,42 @@ class SettingsRepository(private val context: Context) {
 
     val feedspotToken: Flow<String> = context.dataStore.data.map { preferences ->
         preferences[FEEDSPOT_TOKEN_KEY] ?: ""
+    }
+
+    val feedFocusMode: Flow<String> = context.dataStore.data.map { preferences ->
+        preferences[FEED_FOCUS_MODE_KEY] ?: "balanced"
+    }
+
+    val notifMorningEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[NOTIF_MORNING_ENABLED_KEY] ?: true
+    }
+
+    val notifMorningHour: Flow<Int> = context.dataStore.data.map { preferences ->
+        (preferences[NOTIF_MORNING_HOUR_KEY] ?: 8).coerceIn(6, 12)
+    }
+
+    val notifViralEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[NOTIF_VIRAL_ENABLED_KEY] ?: true
+    }
+
+    val notifTopicsEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[NOTIF_TOPICS_ENABLED_KEY] ?: true
+    }
+
+    val notifWifiOnly: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[NOTIF_WIFI_ONLY_KEY] ?: true
+    }
+
+    val notifLastMorningDate: Flow<String> = context.dataStore.data.map { preferences ->
+        preferences[NOTIF_LAST_MORNING_DATE_KEY] ?: ""
+    }
+
+    val notifLastAlertAt: Flow<Long> = context.dataStore.data.map { preferences ->
+        preferences[NOTIF_LAST_ALERT_AT_KEY] ?: 0L
+    }
+
+    val notifSentKeys: Flow<Set<String>> = context.dataStore.data.map { preferences ->
+        preferences[NOTIF_SENT_KEYS_KEY] ?: emptySet()
     }
 
     suspend fun setTheme(theme: String) {
@@ -170,6 +219,66 @@ class SettingsRepository(private val context: Context) {
     suspend fun setFeedspotToken(token: String) {
         context.dataStore.edit { preferences ->
             preferences[FEEDSPOT_TOKEN_KEY] = token
+        }
+    }
+
+    suspend fun setFeedFocusMode(mode: String) {
+        context.dataStore.edit { preferences ->
+            preferences[FEED_FOCUS_MODE_KEY] = mode
+        }
+    }
+
+    suspend fun setNotifMorningEnabled(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[NOTIF_MORNING_ENABLED_KEY] = enabled
+        }
+    }
+
+    suspend fun setNotifMorningHour(hour: Int) {
+        context.dataStore.edit { preferences ->
+            preferences[NOTIF_MORNING_HOUR_KEY] = hour.coerceIn(6, 12)
+        }
+    }
+
+    suspend fun setNotifViralEnabled(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[NOTIF_VIRAL_ENABLED_KEY] = enabled
+        }
+    }
+
+    suspend fun setNotifTopicsEnabled(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[NOTIF_TOPICS_ENABLED_KEY] = enabled
+        }
+    }
+
+    suspend fun setNotifWifiOnly(wifiOnly: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[NOTIF_WIFI_ONLY_KEY] = wifiOnly
+        }
+    }
+
+    suspend fun setNotifLastMorningDate(date: String) {
+        context.dataStore.edit { preferences ->
+            preferences[NOTIF_LAST_MORNING_DATE_KEY] = date
+        }
+    }
+
+    suspend fun setNotifLastAlertAt(timestampMs: Long) {
+        context.dataStore.edit { preferences ->
+            preferences[NOTIF_LAST_ALERT_AT_KEY] = timestampMs
+        }
+    }
+
+    suspend fun recordNotifSentKey(key: String) {
+        context.dataStore.edit { preferences ->
+            val current = (preferences[NOTIF_SENT_KEYS_KEY] ?: emptySet()).toMutableList()
+            if (!current.contains(key)) {
+                current.add(key)
+            }
+            // Keep bounded so DataStore stays compact.
+            val trimmed = if (current.size > 120) current.takeLast(120) else current
+            preferences[NOTIF_SENT_KEYS_KEY] = trimmed.toSet()
         }
     }
 }

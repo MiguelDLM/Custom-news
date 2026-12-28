@@ -10,8 +10,8 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import com.museovirtualnacional.strogoff.data.repository.ScriptRepository
 import com.museovirtualnacional.strogoff.data.repository.AdBlocker
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.io.ByteArrayInputStream
 
 @Composable
 fun ScriptableWebView(
@@ -21,12 +21,6 @@ fun ScriptableWebView(
     readabilityScript: String = ""
 ) {
     val scope = rememberCoroutineScope()
-    
-    // Init AdBlocker (using defaults if not configured, or ideally inject settings repo to get lists)
-    LaunchedEffect(Unit) {
-        // We will assume it's initialized by MainActivity or we pass empty sets for defaults
-        AdBlocker.init(emptySet(), emptySet()) 
-    }
 
     AndroidView(
         factory = { ctx ->
@@ -43,15 +37,20 @@ fun ScriptableWebView(
                     
                     override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                         val requestUrl = request?.url?.toString()
-                        if (requestUrl != null && AdBlocker.isBlocked(requestUrl)) {
-                            // Block request by returning empty response
-                            return WebResourceResponse("text/plain", "utf-8", null)
+                        val isMainFrame = request?.isForMainFrame ?: false
+                        if (requestUrl != null && AdBlocker.isBlocked(requestUrl, isMainFrame)) {
+                            // Block request cleanly by returning an empty 200 response
+                            return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                         }
                         return super.shouldInterceptRequest(view, request)
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
+                        // Collapse leftover empty ad containers via cosmetic CSS
+                        try {
+                            view?.evaluateJavascript(AdBlocker.COSMETIC_AD_HIDE_JS, null)
+                        } catch (_: Exception) {}
                         url?.let { currentUrl ->
                             scope.launch {
                                 try {

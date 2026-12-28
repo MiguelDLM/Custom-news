@@ -36,6 +36,7 @@ keystore.properties
 
 # Misc
 *.hprof
+node_modules/
 keystore_base64_oneline.txt
 extract_to_json.py
 rewrite_repo.py

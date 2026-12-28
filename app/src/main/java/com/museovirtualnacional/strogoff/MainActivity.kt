@@ -1,10 +1,13 @@
 package com.museovirtualnacional.strogoff
 
+import android.Manifest
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
@@ -18,6 +21,8 @@ import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.*
 import androidx.navigation.navArgument
+import com.museovirtualnacional.strogoff.data.repository.NotificationHelper
+import com.museovirtualnacional.strogoff.data.repository.NotificationPermissionManager
 import com.museovirtualnacional.strogoff.ui.screens.HomeScreen
 import com.museovirtualnacional.strogoff.ui.screens.NewsstandScreen
 import com.museovirtualnacional.strogoff.ui.screens.ReaderScreen
@@ -30,6 +35,7 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.collectLatest
 
 class MainActivity : ComponentActivity() {
     private val _intentFlow = MutableSharedFlow<Intent>(replay = 1, extraBufferCapacity = 1)
@@ -67,6 +73,17 @@ class MainActivity : ComponentActivity() {
             }
 
             NewsReaderTheme(darkTheme = darkTheme, textSize = textSize) {
+                val context = LocalContext.current
+                val notificationHelper = remember(context) { NotificationHelper(context) }
+                val permissionLauncher = rememberLauncherForActivityResult(RequestPermission()) { _ -> }
+                LaunchedEffect(Unit) {
+                    NotificationPermissionManager.requests.collectLatest {
+                        if (!notificationHelper.hasPermission()) {
+                            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
+                }
+
                 val navController = rememberNavController()
                 val currentBackStack by navController.currentBackStackEntryAsState()
                 val currentRoute = currentBackStack?.destination?.route
@@ -145,9 +162,6 @@ class MainActivity : ComponentActivity() {
                                     val encodedUrl = URLEncoder.encode(url, StandardCharsets.UTF_8.toString())
                                     navController.navigate("reader/$encodedUrl")
                                 },
-                                onManageScriptsClick = {
-                                    navController.navigate("scripts")
-                                },
                                 onSettingsClick = {
                                     navController.navigate("settings")
                                 }
@@ -177,6 +191,7 @@ class MainActivity : ComponentActivity() {
                             ReaderScreen(
                                 url = decodedUrl,
                                 scriptRepository = app.scriptRepository,
+                                newsRepository = app.newsRepository,
                                 onBack = { 
                                     navController.popBackStack()
                                 },

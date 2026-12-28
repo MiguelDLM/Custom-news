@@ -1,0 +1,10 @@
+[
+  {
+    "id": "elpais_adblock_banner",
+    "name": "El País · Ocultar aviso de bloqueador",
+    "domain": "elpais.com",
+    "version": "1.0.0",
+    "description": "Oculta el banner 'You are seeing this message because ad or script blocking software is interfering with this page.' y restaura el scroll en El País.",
+    "code": "(function() {\n  const TARGET_PHRASES = [\n    'you are seeing this message because ad or script blocking software is interfering with this page',\n    'estás viendo este mensaje porque un bloqueador de anuncios'\n  ];\n\n  function hideAntiAdblockBanner() {\n    const candidates = document.querySelectorAll('div, section, aside, p, span');\n    for (const el of candidates) {\n      const text = (el.innerText || el.textContent || '').toLowerCase();\n      if (!text) continue;\n      if (TARGET_PHRASES.some(p => text.includes(p))) {\n        let container = el;\n        while (container.parentElement && container.parentElement !== document.body && container.parentElement.innerText.length < 1500) {\n          const pStyle = getComputedStyle(container.parentElement);\n          if (pStyle.position === 'fixed' || pStyle.position === 'sticky' || (container.parentElement.id || '').toLowerCase().includes('admiral')) {\n            container = container.parentElement;\n            break;\n          }\n          container = container.parentElement;\n        }\n        container.style.setProperty('display', 'none', 'important');\n        container.remove();\n      }\n    }\n    if (document.documentElement) {\n      document.documentElement.style.setProperty('overflow', 'auto', 'important');\n    }\n    if (document.body) {\n      document.body.style.setProperty('overflow', 'auto', 'important');\n      document.body.style.setProperty('position', 'static', 'important');\n    }\n  }\n\n  hideAntiAdblockBanner();\n  const observer = new MutationObserver(() => hideAntiAdblockBanner());\n  observer.observe(document.documentElement || document.body, { childList: true, subtree: true });\n})();"
+  }
+]

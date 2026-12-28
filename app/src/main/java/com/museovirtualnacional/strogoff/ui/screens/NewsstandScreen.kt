@@ -1,11 +1,16 @@
 package com.museovirtualnacional.strogoff.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -14,6 +19,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,11 +36,15 @@ import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.museovirtualnacional.strogoff.R
 import com.museovirtualnacional.strogoff.data.local.entity.FeedEntity
 import com.museovirtualnacional.strogoff.data.repository.NewsRepository
 import com.museovirtualnacional.strogoff.data.repository.SuggestedFeed
+import com.museovirtualnacional.strogoff.domain.recommendation.SourceRecommendation
+import com.museovirtualnacional.strogoff.util.NetworkUtils
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -56,30 +67,39 @@ fun NewsstandScreen(
     // Show suggested groups in pages of 10; more are loaded when user scrolls
     var displayedCount by remember { mutableIntStateOf(10) }
     val listState = rememberLazyListState()
+    val showScrollToTop by remember {
+        derivedStateOf { listState.firstVisibleItemIndex >= 2 }
+    }
 
     // Filter suggestions
     val context = LocalContext.current
-    val notificationHelper = NotificationHelper(context)
     val suggestions = newsRepository.suggestedFeeds
     // Feedspot state
     var feedspotResults by remember { mutableStateOf(emptyList<SuggestedFeed>()) }
     var feedspotLoading by remember { mutableStateOf(false) }
     val feedspotToken by newsRepository.feedspotToken.collectAsState(initial = "")
     // Pending additions while waiting for validation/DB insert
-    val pendingAdded by remember { mutableStateOf(mutableStateOf(setOf<String>())) }
+    var pendingAdded by remember { mutableStateOf(setOf<String>()) }
 
-    // Permission handling for notifications (Android 13+)
-    val hasNotificationPermission = remember { mutableStateOf(notificationHelper.hasPermission()) }
-    val permissionLauncher = rememberLauncherForActivityResult(RequestPermission()) { granted: Boolean ->
-        hasNotificationPermission.value = granted
-    }
-
-    // Listen to global permission requests (so permission can be requested from other places)
-    LaunchedEffect(Unit) {
-        NotificationPermissionManager.requests.collectLatest {
-            if (!hasNotificationPermission.value) {
-                permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    fun subscribeToFeed(
+        url: String,
+        title: String,
+        categories: List<String>,
+        country: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        pendingAdded = pendingAdded + url
+        scope.launch {
+            val err = newsRepository.addFeed(url, title, categories, country)
+            if (err == null) {
+                onSuccess()
+                snackbarHostState.showSnackbar("Added $title")
+                NotificationPermissionManager.requestPermission()
+            } else {
+                snackbarHostState.showSnackbar("Feed invalid: $err")
+                newsRepository.markFeedAsBroken(url)
             }
+            pendingAdded = pendingAdded - url
         }
     }
     // Exclude broken and already-subscribed feeds from the available suggestions
@@ -89,7 +109,7 @@ fun NewsstandScreen(
             suggestions.filter { feed ->
                 !brokenFeeds.contains(feed.url) &&
                 !subscribedUrls.contains(feed.url) &&
-                !pendingAdded.value.contains(feed.url) &&
+                !pendingAdded.contains(feed.url) &&
                 (searchQuery.isBlank() || 
                  feed.title.contains(searchQuery, ignoreCase = true) || 
                  feed.url.contains(searchQuery, ignoreCase = true))
@@ -137,12 +157,39 @@ fun NewsstandScreen(
     var subscribedExpanded by remember { mutableStateOf(true) }
     var isValidating by remember { mutableStateOf(false) }
 
+    // Personalized source recommendations
+    val isMetered by remember(context) { NetworkUtils.observeIsMetered(context) }
+        .collectAsState(initial = NetworkUtils.isMeteredConnection(context))
+    var recommendedSources by remember { mutableStateOf<List<SourceRecommendation>>(emptyList()) }
+    var recommendationsLoading by remember { mutableStateOf(false) }
+    var recommendationsExpanded by remember { mutableStateOf(true) }
+
+    LaunchedEffect(feeds.size, isMetered) {
+        recommendationsLoading = true
+        try {
+            recommendedSources = newsRepository.getRecommendedSources(
+                forceRefresh = false,
+                validateWithRss = !isMetered
+            )
+        } finally {
+            recommendationsLoading = false
+        }
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             Column {
-                TopAppBar(
-                    title = { Text(stringResource(R.string.newsstand)) },
+                CenterAlignedTopAppBar(
+                    title = {
+                        Text(
+                            text = stringResource(R.string.newsstand),
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clickable {
+                                scope.launch { listState.animateScrollToItem(0) }
+                            }
+                        )
+                    },
                     actions = {
                         TextButton(onClick = { groupByCountry = !groupByCountry }) {
                             Text(if (groupByCountry) "Group by Category" else "Group by Country")
@@ -165,8 +212,31 @@ fun NewsstandScreen(
             }
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { showAddDialog = true }) {
-                Icon(Icons.Default.Add, contentDescription = stringResource(R.string.add))
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                AnimatedVisibility(
+                    visible = showScrollToTop,
+                    enter = fadeIn() + scaleIn(),
+                    exit = fadeOut() + scaleOut()
+                ) {
+                    SmallFloatingActionButton(
+                        onClick = {
+                            scope.launch { listState.animateScrollToItem(0) }
+                        },
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowUp,
+                            contentDescription = stringResource(R.string.scroll_to_top)
+                        )
+                    }
+                }
+                FloatingActionButton(onClick = { showAddDialog = true }) {
+                    Icon(Icons.Default.Add, contentDescription = stringResource(R.string.add))
+                }
             }
         }
     ) { padding ->
@@ -270,6 +340,191 @@ fun NewsstandScreen(
                 }
             }
 
+            if (searchQuery.isBlank()) {
+                item(key = "recommended_sources_header") {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { recommendationsExpanded = !recommendationsExpanded },
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.recommended_sources),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = {
+                                if (!recommendationsLoading) {
+                                    recommendationsLoading = true
+                                    scope.launch {
+                                        try {
+                                            recommendedSources = newsRepository.getRecommendedSources(
+                                                forceRefresh = true,
+                                                validateWithRss = !isMetered
+                                            )
+                                        } finally {
+                                            recommendationsLoading = false
+                                        }
+                                    }
+                                }
+                            }) {
+                                if (recommendationsLoading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Default.Refresh,
+                                        contentDescription = stringResource(R.string.refresh_recommendations),
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            }
+                            Icon(
+                                if (recommendationsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                }
+
+                if (recommendationsExpanded) {
+                    val subscribedUrls = feeds.map { it.url }.toSet()
+                    val visibleRecommendations = recommendedSources.filter { rec ->
+                        !subscribedUrls.contains(rec.feed.url) && !pendingAdded.contains(rec.feed.url)
+                    }
+
+                    if (recommendationsLoading && visibleRecommendations.isEmpty()) {
+                        item(key = "recommended_sources_loading") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Text(
+                                    text = stringResource(R.string.loading_recommendations),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    } else if (visibleRecommendations.isEmpty()) {
+                        item(key = "recommended_sources_empty") {
+                            Text(
+                                text = stringResource(R.string.no_recommendations_yet),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp)
+                            )
+                        }
+                    } else {
+                        items(visibleRecommendations, key = { "rec_${it.feed.url}" }) { rec ->
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = rec.feed.title,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (rec.isPerspectiveDiversity) {
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                                                    shape = RoundedCornerShape(12.dp)
+                                                ) {
+                                                    Text(
+                                                        text = stringResource(R.string.perspective_badge),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = "${rec.feed.country} · ${rec.feed.categories.joinToString(", ")}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (rec.reason.isNotBlank()) {
+                                            Text(
+                                                text = rec.reason,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (rec.sampleMatchedHeadlines.isNotEmpty()) {
+                                            rec.sampleMatchedHeadlines.take(2).forEach { headline ->
+                                                Text(
+                                                    text = "• $headline",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            subscribeToFeed(
+                                                url = rec.feed.url,
+                                                title = rec.feed.title,
+                                                categories = rec.feed.categories,
+                                                country = rec.feed.country,
+                                                onSuccess = {
+                                                    recommendedSources = recommendedSources.filterNot { it.feed.url == rec.feed.url }
+                                                }
+                                            )
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Add,
+                                            contentDescription = stringResource(R.string.add),
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if (feedspotLoading || feedspotResults.isNotEmpty()) {
                 item {
                     Spacer(modifier = Modifier.height(16.dp))
@@ -303,20 +558,9 @@ fun NewsstandScreen(
                                 },
                                 trailingContent = {
                                     if (!isSubscribed) {
-                                        val isPending = pendingAdded.value.contains(feed.url)
+                                        val isPending = pendingAdded.contains(feed.url)
                                         Button(onClick = {
-                                            pendingAdded.value = pendingAdded.value + feed.url
-                                             scope.launch {
-                                                 val err = newsRepository.addFeed(feed.url, feed.title, feed.categories, feed.country)
-                                                 if (err == null) {
-                                                     snackbarHostState.showSnackbar("Added ${feed.title}")
-                                                     NotificationPermissionManager.requestPermission()
-                                                 } else {
-                                                     snackbarHostState.showSnackbar("Feed invalid: $err")
-                                                     newsRepository.markFeedAsBroken(feed.url)
-                                                 }
-                                                 pendingAdded.value = pendingAdded.value - feed.url
-                                             }
+                                            subscribeToFeed(feed.url, feed.title, feed.categories, feed.country)
                                         }) {
                                             if (isPending) {
                                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -399,22 +643,9 @@ fun NewsstandScreen(
                                     },
                                     trailingContent = {
                                         if (!isSubscribed) {
-                                            val isPending = pendingAdded.value.contains(feed.url)
+                                            val isPending = pendingAdded.contains(feed.url)
                                             Button(onClick = {
-                                                // optimistic UI: mark as pending immediately
-                                                pendingAdded.value = pendingAdded.value + feed.url
-                                                 scope.launch {
-                                                     val err = newsRepository.addFeed(feed.url, feed.title, feed.categories, feed.country)
-                                                     if (err == null) {
-                                                         snackbarHostState.showSnackbar("Added ${feed.title}")
-                                                         NotificationPermissionManager.requestPermission()
-                                                     } else {
-                                                         snackbarHostState.showSnackbar("Feed invalid: $err")
-                                                         newsRepository.markFeedAsBroken(feed.url)
-                                                     }
-                                                     // remove from pending regardless (DB update will re-render)
-                                                     pendingAdded.value = pendingAdded.value - feed.url
-                                                 }
+                                                subscribeToFeed(feed.url, feed.title, feed.categories, feed.country)
                                             }) {
                                                 if (isPending) {
                                                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)

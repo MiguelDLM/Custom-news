@@ -4,23 +4,29 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.museovirtualnacional.strogoff.R
+import com.museovirtualnacional.strogoff.data.repository.NewsRepository
 import com.museovirtualnacional.strogoff.data.repository.ScriptRepository
 import com.museovirtualnacional.strogoff.ui.components.ScriptableWebView
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import androidx.compose.ui.Alignment
-import androidx.compose.material.icons.filled.Close
 import java.net.URI
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -28,10 +34,12 @@ import java.net.URI
 fun ReaderScreen(
     url: String,
     scriptRepository: ScriptRepository,
+    newsRepository: NewsRepository,
     onBack: () -> Unit,
     onManageScripts: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val domain = try { URI(url).host ?: "" } catch (e: Exception) { "" }
     
     // State for scripts
@@ -41,6 +49,24 @@ fun ReaderScreen(
     // Reader Mode State
     var isReaderMode by remember { mutableStateOf(true) }
     var readabilityScript by remember { mutableStateOf("") }
+
+    // Reading session & bookmark state
+    val enterTimeMillis = remember(url) { System.currentTimeMillis() }
+    var isSaved by remember(url) { mutableStateOf(false) }
+
+    LaunchedEffect(url) {
+        newsRepository.recordArticleOpen(url)
+        isSaved = newsRepository.getArticleByLink(url)?.isSaved ?: false
+    }
+
+    DisposableEffect(url) {
+        onDispose {
+            val dwellMs = System.currentTimeMillis() - enterTimeMillis
+            CoroutineScope(Dispatchers.IO).launch {
+                newsRepository.recordArticleReadSession(url, dwellMs)
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
@@ -84,8 +110,25 @@ fun ReaderScreen(
                             contentDescription = if (isReaderMode) "View Original" else "Reader Mode"
                         )
                     }
+
+                    IconButton(onClick = {
+                        scope.launch {
+                            isSaved = newsRepository.toggleSaveArticleByLink(url)
+                        }
+                    }) {
+                        Icon(
+                            imageVector = if (isSaved) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            contentDescription = stringResource(
+                                if (isSaved) R.string.unsave_article else R.string.save_article
+                            ),
+                            tint = if (isSaved) MaterialTheme.colorScheme.primary else LocalContentColor.current
+                        )
+                    }
                     
                     IconButton(onClick = {
+                        scope.launch {
+                            newsRepository.recordShareArticle(url)
+                        }
                         val sendIntent = android.content.Intent().apply {
                             action = android.content.Intent.ACTION_SEND
                             putExtra(android.content.Intent.EXTRA_TEXT, url)

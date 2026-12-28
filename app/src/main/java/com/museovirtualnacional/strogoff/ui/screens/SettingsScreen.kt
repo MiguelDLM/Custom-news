@@ -33,7 +33,10 @@ import com.museovirtualnacional.strogoff.R
 import com.museovirtualnacional.strogoff.data.repository.SettingsRepository
 import com.museovirtualnacional.strogoff.data.repository.AdBlocker
 import com.museovirtualnacional.strogoff.data.repository.NewsRepository
+import com.museovirtualnacional.strogoff.data.repository.NotificationHelper
+import com.museovirtualnacional.strogoff.data.repository.NotificationPermissionManager
 import com.museovirtualnacional.strogoff.data.local.entity.FeedEntity
+import com.museovirtualnacional.strogoff.worker.NewsNotificationScheduler
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import java.io.BufferedReader
@@ -44,6 +47,7 @@ import org.json.JSONObject
 enum class SettingsPage {
     MAIN,
     INTERFACE,
+    NOTIFICATIONS,
     LANGUAGE,
     THEME,
     ADBLOCK,
@@ -68,6 +72,7 @@ fun SettingsScreen(
     when (currentPage) {
         SettingsPage.MAIN -> MainSettingsMenu(onBack, { currentPage = it }, onScriptManagerClick)
         SettingsPage.INTERFACE -> InterfaceSettings(settingsRepository) { currentPage = SettingsPage.MAIN }
+        SettingsPage.NOTIFICATIONS -> NotificationSettings(settingsRepository) { currentPage = SettingsPage.MAIN }
         SettingsPage.LANGUAGE -> LanguageSettings(settingsRepository) { currentPage = SettingsPage.MAIN }
         SettingsPage.THEME -> ThemeSettings(settingsRepository) { currentPage = SettingsPage.MAIN }
         SettingsPage.ADBLOCK -> AdBlockSettings(settingsRepository) { currentPage = SettingsPage.MAIN }
@@ -92,6 +97,7 @@ fun MainSettingsMenu(onBack: () -> Unit, onNavigate: (SettingsPage) -> Unit, onS
         LazyColumn(modifier = Modifier.padding(padding)) {
             item {
                 SettingsCategoryHeader("General")
+                SettingsMenuItem(stringResource(R.string.notifications), Icons.Default.Notifications, onClick = { onNavigate(SettingsPage.NOTIFICATIONS) })
                 SettingsMenuItem("Language", Icons.Default.Language, onClick = { onNavigate(SettingsPage.LANGUAGE) })
                 SettingsMenuItem(stringResource(R.string.theme), Icons.Default.DarkMode, onClick = { onNavigate(SettingsPage.THEME) })
                 SettingsMenuItem("Interface & Reorder", Icons.Default.ViewQuilt, onClick = { onNavigate(SettingsPage.INTERFACE) })
@@ -138,6 +144,148 @@ fun SettingsMenuItem(title: String, icon: androidx.compose.ui.graphics.vector.Im
 }
 
 // --- Sub Screens ---
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NotificationSettings(repository: SettingsRepository, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val morningEnabled by repository.notifMorningEnabled.collectAsState(initial = true)
+    val morningHour by repository.notifMorningHour.collectAsState(initial = 8)
+    val viralEnabled by repository.notifViralEnabled.collectAsState(initial = true)
+    val topicsEnabled by repository.notifTopicsEnabled.collectAsState(initial = true)
+    val wifiOnly by repository.notifWifiOnly.collectAsState(initial = true)
+    val hasPermission = remember { mutableStateOf(NotificationHelper(context).hasPermission()) }
+
+    fun updateAndReschedule(block: suspend () -> Unit) {
+        scope.launch {
+            block()
+            NewsNotificationScheduler.reschedule(context, repository)
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(R.string.notifications)) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Default.ArrowBack, "Back")
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (!hasPermission.value) {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            stringResource(R.string.notif_permission_disabled),
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = {
+                            NotificationPermissionManager.requestPermission()
+                            hasPermission.value = NotificationHelper(context).hasPermission()
+                        }) {
+                            Text(stringResource(R.string.allow))
+                        }
+                    }
+                }
+            }
+
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.notif_morning_title)) },
+                supportingContent = { Text(stringResource(R.string.notif_morning_desc)) },
+                trailingContent = {
+                    Switch(
+                        checked = morningEnabled,
+                        onCheckedChange = { checked ->
+                            updateAndReschedule { repository.setNotifMorningEnabled(checked) }
+                        }
+                    )
+                }
+            )
+
+            if (morningEnabled) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(7, 8, 9, 10).forEach { hour ->
+                        FilterChip(
+                            selected = morningHour == hour,
+                            onClick = {
+                                updateAndReschedule { repository.setNotifMorningHour(hour) }
+                            },
+                            label = { Text(String.format("%02d:00", hour)) }
+                        )
+                    }
+                }
+            }
+
+            Divider()
+
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.notif_viral_title)) },
+                supportingContent = { Text(stringResource(R.string.notif_viral_desc)) },
+                trailingContent = {
+                    Switch(
+                        checked = viralEnabled,
+                        onCheckedChange = { checked ->
+                            updateAndReschedule { repository.setNotifViralEnabled(checked) }
+                        }
+                    )
+                }
+            )
+
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.notif_topics_title)) },
+                supportingContent = { Text(stringResource(R.string.notif_topics_desc)) },
+                trailingContent = {
+                    Switch(
+                        checked = topicsEnabled,
+                        onCheckedChange = { checked ->
+                            updateAndReschedule { repository.setNotifTopicsEnabled(checked) }
+                        }
+                    )
+                }
+            )
+
+            Divider()
+
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.notif_wifi_only_title)) },
+                supportingContent = { Text(stringResource(R.string.notif_wifi_only_desc)) },
+                trailingContent = {
+                    Switch(
+                        checked = wifiOnly,
+                        onCheckedChange = { checked ->
+                            updateAndReschedule { repository.setNotifWifiOnly(checked) }
+                        }
+                    )
+                }
+            )
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -236,6 +384,7 @@ fun InterfaceSettings(repository: SettingsRepository, onBack: () -> Unit) {
     val whitelist by repository.keywordWhitelist.collectAsState(initial = emptySet())
     val blacklist by repository.keywordBlacklist.collectAsState(initial = emptySet())
     val tabOrder by repository.tabOrder.collectAsState(initial = emptyList())
+    val focusMode by repository.feedFocusMode.collectAsState(initial = "balanced")
     val scope = rememberCoroutineScope()
     var showReorderDialog by remember { mutableStateOf(false) }
 
@@ -263,6 +412,37 @@ fun InterfaceSettings(repository: SettingsRepository, onBack: () -> Unit) {
                 Row(Modifier.fillMaxWidth().height(48.dp).selectable(selected = (refreshInterval == key), onClick = { scope.launch { repository.setRefreshInterval(key) } }, role = Role.RadioButton), verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(selected = (refreshInterval == key), onClick = null)
                     Text(text = label, modifier = Modifier.padding(start = 16.dp))
+                }
+            }
+            Spacer(modifier = Modifier.height(24.dp))
+
+            Text(stringResource(R.string.for_you_mode_title), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+            val focusOptions = listOf(
+                Triple("focus", stringResource(R.string.focus_mode_focus), stringResource(R.string.focus_mode_focus_desc)),
+                Triple("balanced", stringResource(R.string.focus_mode_balanced), stringResource(R.string.focus_mode_balanced_desc)),
+                Triple("all", stringResource(R.string.focus_mode_all), stringResource(R.string.focus_mode_all_desc))
+            )
+            focusOptions.forEach { (key, label, desc) ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .selectable(
+                            selected = (focusMode == key),
+                            onClick = { scope.launch { repository.setFeedFocusMode(key) } },
+                            role = Role.RadioButton
+                        )
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(selected = (focusMode == key), onClick = null)
+                    Column(modifier = Modifier.padding(start = 16.dp)) {
+                        Text(text = label, style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            text = desc,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(24.dp))
@@ -453,7 +633,7 @@ fun ReorderDialog(currentOrder: List<String>, onSave: (List<String>) -> Unit, on
 }
 
 @Composable
-fun ReorderableItem(item: String, index: Int, onMoveUp: () -> Unit, onMoveDown: () -> Unit) {
+fun ReorderableItem(item: String, @Suppress("UNUSED_PARAMETER") index: Int, onMoveUp: () -> Unit, onMoveDown: () -> Unit) {
     var dragging by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (dragging) 1.02f else 1f)
     Card(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).graphicsLayer { scaleX = scale; scaleY = scale }) {

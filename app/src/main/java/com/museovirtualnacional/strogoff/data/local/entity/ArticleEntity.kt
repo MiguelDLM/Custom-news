@@ -28,5 +28,6 @@ data class ArticleEntity(
     val pubDateMillis: Long = 0, // For sorting
     val isSaved: Boolean = false,
     val isHidden: Boolean = false, // New field for hidden articles
+    val isRead: Boolean = false,
     val category: String = "General" // Denormalized for easier querying
 )

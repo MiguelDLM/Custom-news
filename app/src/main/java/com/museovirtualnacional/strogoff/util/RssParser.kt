@@ -145,12 +145,16 @@ class RssParser {
                 XmlPullParser.END_TAG -> {
                     if (name.equals("item", ignoreCase = true) || name.equals("entry", ignoreCase = true)) {
                         isInsideItem = false
-                        if (currentTitle != null && currentLink != null) {
+                        val cleanedDesc = cleanHtml(currentDescription)
+                        val resolvedTitle = currentTitle?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: cleanedDesc?.take(120)?.trim()?.takeIf { it.isNotEmpty() }
+                        val resolvedLink = currentLink?.trim()?.takeIf { it.isNotEmpty() }
+                        if (resolvedTitle != null && resolvedLink != null) {
                             articles.add(
                                 Article(
-                                    title = currentTitle,
-                                    link = currentLink,
-                                    description = cleanHtml(currentDescription),
+                                    title = resolvedTitle,
+                                    link = resolvedLink,
+                                    description = cleanedDesc,
                                     pubDate = currentPubDate,
                                     imageUrl = currentImageUrl
                                 )
@@ -165,12 +169,17 @@ class RssParser {
     }
 
     private fun readText(parser: XmlPullParser): String {
-        var result = ""
-        if (parser.next() == XmlPullParser.TEXT) {
-            result = parser.text
-            parser.nextTag()
+        val sb = StringBuilder()
+        var depth = 1
+        while (depth > 0) {
+            when (parser.next()) {
+                XmlPullParser.TEXT, XmlPullParser.CDSECT -> sb.append(parser.text ?: "")
+                XmlPullParser.START_TAG -> depth++
+                XmlPullParser.END_TAG -> depth--
+                XmlPullParser.END_DOCUMENT -> break
+            }
         }
-        return result
+        return sb.toString()
     }
 
     private fun extractImageFromHtml(html: String?): String? {
