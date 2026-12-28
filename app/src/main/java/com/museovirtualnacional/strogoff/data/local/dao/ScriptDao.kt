@@ -18,7 +18,7 @@ interface ScriptDao {
     // NOTE: In SQLite, INSTR returns > 0 if found.
     // Simple matching logic: url contains domainMatch. 
     // Ideally user stores "example.com" and we match if url has "example.com".
-    @Query("SELECT * FROM scripts WHERE :url LIKE '%' || domainMatch || '%' AND isEnabled = 1")
+    @Query("SELECT * FROM scripts WHERE isEnabled = 1 AND (domainMatch = '*' OR domainMatch = 'all' OR :url LIKE '%' || domainMatch || '%')")
     suspend fun getScriptsForUrl(url: String): List<ScriptEntity>
 
     @Query("SELECT * FROM scripts WHERE domainMatch = :domain LIMIT 1")

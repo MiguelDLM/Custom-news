@@ -213,7 +213,10 @@ fun ScriptManagerScreen(
                             val existing = scripts.firstOrNull {
                                 it.domainMatch.equals(item.domain, ignoreCase = true)
                             }
-                            val isSameCode = existing != null && existing.jsCode.trim() == item.code.trim()
+                            val isSameCode = existing != null && (
+                                item.code.isBlank() ||
+                                    existing.jsCode.trim() == item.code.trim()
+                                )
                             val isInstalling = installingId == item.id
 
                             Card(modifier = Modifier.fillMaxWidth()) {
