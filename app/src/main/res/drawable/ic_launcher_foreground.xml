@@ -1,5 +1,5 @@
-<!-- Launcher foreground: reference a drawable placed in res/drawable-nodpi/ic_launcher_foreground.png -->
+<!-- Launcher foreground: reference a drawable placed in res/drawable-nodpi/ic_launcher_foreground_img.png -->
 <bitmap xmlns:android="http://schemas.android.com/apk/res/android"
     android:gravity="center"
-    android:src="@drawable/ic_launcher_foreground"
+    android:src="@drawable/ic_launcher_foreground_img"
     android:antialias="true" />

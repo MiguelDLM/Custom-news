@@ -599,9 +599,10 @@ class NewsRepository(
     }
     
     private fun filterArticles(articles: List<ArticleEntity>, blacklist: Set<String>): List<ArticleEntity> {
-        if (blacklist.isEmpty()) return articles
+        val noWeather = articles.filterNot { StoryClusterEngine.isNonNewsTemplate(it.title) }
+        if (blacklist.isEmpty()) return noWeather
         val patterns = KeywordMatcher.compilePatterns(blacklist)
-        return articles.filter { article ->
+        return noWeather.filter { article ->
             patterns.none { pattern -> pattern.containsMatchIn(article.title) }
         }
     }

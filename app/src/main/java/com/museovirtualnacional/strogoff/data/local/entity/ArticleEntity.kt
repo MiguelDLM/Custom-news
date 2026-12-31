@@ -29,5 +29,6 @@ data class ArticleEntity(
     val isSaved: Boolean = false,
     val isHidden: Boolean = false, // New field for hidden articles
     val isRead: Boolean = false,
-    val category: String = "General" // Denormalized for easier querying
+    val category: String = "General", // Denormalized for easier querying
+    val cachedHtml: String? = null
 )

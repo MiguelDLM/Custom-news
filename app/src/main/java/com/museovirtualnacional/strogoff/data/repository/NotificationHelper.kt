@@ -94,13 +94,14 @@ class NotificationHelper(private val context: Context) {
 
         val topUrl = headlines.firstOrNull()?.second
         val bullets = headlines.take(4).joinToString("\n") { (title, _) -> "• $title" }
+        val digestTitle = context.getString(R.string.notif_digest_title)
         val bigStyle = NotificationCompat.BigTextStyle()
-            .setBigContentTitle("Resumen de la mañana (${headlines.size})")
+            .setBigContentTitle("$digestTitle (${headlines.size})")
             .bigText(bullets)
 
         val builder = NotificationCompat.Builder(context, CHANNEL_MORNING_DIGEST)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("${context.getString(R.string.app_name)} · Resumen matutino")
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("${context.getString(R.string.app_name)} · $digestTitle")
             .setContentText(headlines.first().first)
             .setStyle(bigStyle)
             .setShowWhen(true)
@@ -130,10 +131,10 @@ class NotificationHelper(private val context: Context) {
             importance = NotificationManager.IMPORTANCE_HIGH
         )
 
-        val notificationId = ("viral_$articleUrl").hashCode()
-        val header = "Tendencia · $sourceCount medios"
+        val notificationId = (("viral_$articleUrl").hashCode() and 0x7FFFFFFF).coerceAtLeast(1)
+        val header = "${context.getString(R.string.notif_viral_title)} · $sourceCount"
         val builder = NotificationCompat.Builder(context, CHANNEL_VIRAL_BREAKING)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(header)
             .setContentText(title)
             .setStyle(
@@ -146,21 +147,15 @@ class NotificationHelper(private val context: Context) {
             .setContentIntent(contentPendingIntent(notificationId, articleUrl))
             .addAction(
                 0,
-                "Ver más",
-                actionPendingIntent(
-                    requestCode = notificationId xor 1,
-                    action = NotificationActionReceiver.ACTION_SHOW_MORE,
-                    notificationId = notificationId,
-                    articleUrl = articleUrl,
-                    topic = topic
-                )
+                context.getString(R.string.notif_open),
+                contentPendingIntent(notificationId xor 1, articleUrl)
             )
             .addAction(
                 0,
-                "Ver menos",
+                context.getString(R.string.notif_save),
                 actionPendingIntent(
                     requestCode = notificationId xor 2,
-                    action = NotificationActionReceiver.ACTION_SHOW_LESS,
+                    action = NotificationActionReceiver.ACTION_SHOW_MORE,
                     notificationId = notificationId,
                     articleUrl = articleUrl,
                     topic = topic
@@ -189,10 +184,10 @@ class NotificationHelper(private val context: Context) {
             importance = NotificationManager.IMPORTANCE_DEFAULT
         )
 
-        val notificationId = ("topic_$articleUrl").hashCode()
-        val header = "Tema: $topic"
+        val notificationId = (("topic_$articleUrl").hashCode() and 0x7FFFFFFF).coerceAtLeast(1)
+        val header = "${context.getString(R.string.notif_topic_title)}: $topic"
         val builder = NotificationCompat.Builder(context, CHANNEL_TOPICS)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(header)
             .setContentText(title)
             .setStyle(
@@ -205,21 +200,15 @@ class NotificationHelper(private val context: Context) {
             .setContentIntent(contentPendingIntent(notificationId, articleUrl))
             .addAction(
                 0,
-                "Ver más",
-                actionPendingIntent(
-                    requestCode = notificationId xor 1,
-                    action = NotificationActionReceiver.ACTION_SHOW_MORE,
-                    notificationId = notificationId,
-                    articleUrl = articleUrl,
-                    topic = topic
-                )
+                context.getString(R.string.notif_open),
+                contentPendingIntent(notificationId xor 1, articleUrl)
             )
             .addAction(
                 0,
-                "Ver menos",
+                context.getString(R.string.notif_save),
                 actionPendingIntent(
                     requestCode = notificationId xor 2,
-                    action = NotificationActionReceiver.ACTION_SHOW_LESS,
+                    action = NotificationActionReceiver.ACTION_SHOW_MORE,
                     notificationId = notificationId,
                     articleUrl = articleUrl,
                     topic = topic

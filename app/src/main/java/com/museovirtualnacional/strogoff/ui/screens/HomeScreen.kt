@@ -229,12 +229,6 @@ fun HomeScreen(
         derivedStateOf { listState.firstVisibleItemIndex >= 2 }
     }
 
-    val briefingDateText = remember {
-        SimpleDateFormat("EEEE, d MMM", Locale.getDefault())
-            .format(Date())
-            .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
-    }
-
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
@@ -510,29 +504,6 @@ fun HomeScreen(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 88.dp)
                 ) {
-                    if (currentCategoryKey == "Top Stories") {
-                        item(key = "your_briefing_header") {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 14.dp)
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.your_briefing),
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = briefingDateText,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 2.dp)
-                                )
-                            }
-                        }
-                    }
-
                     if (isLoading && clusters.isEmpty()) {
                         item(key = "loading_clusters") {
                             Box(

@@ -112,16 +112,10 @@ object StoryClusterEngine {
             buildCluster(bucket.map { it.article }, feedsById, feedAffinities, nowMillis)
         }.sortedByDescending { it.topStoryScore }
 
-        // 1. Deduplicate repetitive template spam per source (e.g. 15 "Clima en ..." cards from one outlet)
-        val seenFeedTemplates = HashSet<String>()
+        // 1. Exclude non-news template spam completely (weather forecasts, horoscopes, FX tickers)
         val deduped = built.filter { cluster ->
             val titleLower = cluster.primaryArticle.title.trim().lowercase()
-            val templateKey = TEMPLATE_PREFIXES.firstOrNull { titleLower.startsWith(it) }
-            if (templateKey == null) {
-                true
-            } else {
-                seenFeedTemplates.add("${cluster.primaryArticle.feedId}:$templateKey")
-            }
+            TEMPLATE_PREFIXES.none { titleLower.startsWith(it) }
         }
 
         // 2. Anti-saturation greedy re-rank so one outlet never chains many cards consecutively
@@ -150,11 +144,13 @@ object StoryClusterEngine {
         return result
     }
 
-    private val TEMPLATE_PREFIXES = listOf(
+    internal val TEMPLATE_PREFIXES = listOf(
         "clima en ",
         "el clima en ",
         "pronóstico del tiempo",
         "pronostico del tiempo",
+        "weather in ",
+        "weather forecast",
         "horóscopo ",
         "horoscopo ",
         "hoy no circula",
@@ -164,6 +160,11 @@ object StoryClusterEngine {
         "asi amanecio el dolar",
         "tipo de cambio"
     )
+
+    internal fun isNonNewsTemplate(title: String): Boolean {
+        val lower = title.trim().lowercase()
+        return TEMPLATE_PREFIXES.any { lower.startsWith(it) }
+    }
 
     private fun buildCluster(
         members: List<ArticleEntity>,

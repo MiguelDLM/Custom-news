@@ -22,6 +22,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -36,6 +38,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.museovirtualnacional.strogoff.R
 import com.museovirtualnacional.strogoff.data.repository.SettingsRepository
 import com.museovirtualnacional.strogoff.data.repository.AdBlocker
+import com.museovirtualnacional.strogoff.data.repository.AppReleaseInfo
+import com.museovirtualnacional.strogoff.data.repository.AppUpdater
 import com.museovirtualnacional.strogoff.data.repository.NewsRepository
 import com.museovirtualnacional.strogoff.data.repository.NotificationHelper
 import com.museovirtualnacional.strogoff.data.repository.NotificationPermissionManager
@@ -858,22 +862,247 @@ fun ReorderableItem(
 @Composable
 fun AboutSettings(onBack: () -> Unit) {
     val context = LocalContext.current
-    val versionName = try {
-        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "Unknown"
-    } catch (e: Exception) {
-        "Unknown"
+    val scope = rememberCoroutineScope()
+    val pkgInfo = remember(context) {
+        try {
+            context.packageManager.getPackageInfo(context.packageName, 0)
+        } catch (_: Exception) {
+            null
+        }
+    }
+    val versionName = pkgInfo?.versionName ?: "Unknown"
+    val installedDateText = remember(pkgInfo) {
+        val ts = pkgInfo?.lastUpdateTime ?: 0L
+        if (ts > 0L) {
+            java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.getDefault())
+                .format(java.util.Date(ts))
+        } else {
+            ""
+        }
+    }
+    val appIconBitmap = remember(context) {
+        try {
+            val drawable = context.packageManager.getApplicationIcon(context.packageName)
+            val w = drawable.intrinsicWidth.coerceAtLeast(128)
+            val h = drawable.intrinsicHeight.coerceAtLeast(128)
+            val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bmp)
+            drawable.setBounds(0, 0, canvas.width, canvas.height)
+            drawable.draw(canvas)
+            bmp.asImageBitmap()
+        } catch (_: Exception) {
+            null
+        }
     }
 
-    Scaffold(topBar = { TopAppBar(title = { Text("About") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back") } }) }) { padding ->
-        Column(modifier = Modifier.padding(padding).padding(16.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(64.dp).padding(bottom = 16.dp), tint = MaterialTheme.colorScheme.primary)
-            Text(text = "NewsReader", style = MaterialTheme.typography.headlineMedium)
-            Text(text = "Version $versionName", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(modifier = Modifier.height(24.dp))
-            Text(text = "A simple, clean news reader application.", style = MaterialTheme.typography.bodyLarge)
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(text = "Features:", style = MaterialTheme.typography.titleMedium, modifier = Modifier.align(Alignment.Start))
-            Text(text = "• RSS/Atom Feed Support\n• Reader Mode\n• Offline Reading\n• Custom Scripts\n• AdBlocker", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.align(Alignment.Start).padding(start = 8.dp))
+    var checking by remember { mutableStateOf(false) }
+    var latestRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
+    var updateStatus by remember { mutableStateOf<String?>(null) }
+    var downloadProgress by remember { mutableStateOf<Float?>(null) }
+
+    LaunchedEffect(Unit) {
+        checking = true
+        val res = AppUpdater.checkLatestRelease()
+        checking = false
+        res.onSuccess { info ->
+            latestRelease = info
+            if (!info.isNewerThan(versionName)) {
+                updateStatus = "Ya tienes la versión más reciente ($versionName)."
+            }
+        }.onFailure { err ->
+            updateStatus = "No se pudo consultar el repo: ${err.message}"
+        }
+    }
+
+    val hasUpdate = latestRelease?.isNewerThan(versionName) == true
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("About") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Default.ArrowBack, "Back")
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp)
+                .fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // App icon header
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (appIconBitmap != null) {
+                    androidx.compose.foundation.Image(
+                        bitmap = appIconBitmap,
+                        contentDescription = "Strogoff icon",
+                        modifier = Modifier
+                            .size(80.dp)
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(18.dp))
+                    )
+                } else {
+                    Icon(
+                        Icons.Default.Article,
+                        contentDescription = null,
+                        modifier = Modifier.size(64.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "Strogoff",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                )
+                Text(
+                    text = if (installedDateText.isNotBlank()) {
+                        "Versión $versionName · $installedDateText"
+                    } else {
+                        "Versión $versionName"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            // Updates card
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(text = "Actualizaciones", style = MaterialTheme.typography.titleMedium)
+                    val rel = latestRelease
+                    if (hasUpdate && rel != null) {
+                        Text(
+                            text = "Nueva versión disponible: ${rel.version}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        val progress = downloadProgress
+                        if (progress != null) {
+                            LinearProgressIndicator(
+                                progress = progress,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            Button(
+                                onClick = {
+                                    val asset = rel.pickApk(preferArm64 = AppUpdater.prefersArm64())
+                                    if (asset == null) {
+                                        updateStatus = "El release no contiene un archivo APK."
+                                        return@Button
+                                    }
+                                    scope.launch {
+                                        downloadProgress = 0f
+                                        updateStatus = null
+                                        val res = AppUpdater.downloadAndVerifyApk(context, asset) { p ->
+                                            downloadProgress = p
+                                        }
+                                        downloadProgress = null
+                                        res.onSuccess { file ->
+                                            AppUpdater.installApk(context, file)
+                                        }.onFailure { err ->
+                                            updateStatus = "Error al descargar: ${err.message}"
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Descargar e instalar")
+                            }
+                        }
+                    } else {
+                        Button(
+                            enabled = !checking,
+                            onClick = {
+                                checking = true
+                                updateStatus = null
+                                scope.launch {
+                                    val res = AppUpdater.checkLatestRelease()
+                                    checking = false
+                                    res.onSuccess { info ->
+                                        latestRelease = info
+                                        if (!info.isNewerThan(versionName)) {
+                                            updateStatus = "Ya tienes la versión más reciente ($versionName)."
+                                        }
+                                    }.onFailure { err ->
+                                        updateStatus = "No se pudo comprobar: ${err.message}"
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (checking) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+                            Text("Buscar actualizaciones")
+                        }
+                    }
+                    if (!updateStatus.isNullOrBlank()) {
+                        Text(
+                            text = updateStatus!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // Latest changelog from repo
+            val notes = latestRelease?.notes?.takeIf { it.isNotBlank() }
+            if (notes != null) {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Último changelog (${latestRelease!!.version})",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = notes.take(900),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // Developer credits card
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        val intent = android.content.Intent(
+                            android.content.Intent.ACTION_VIEW,
+                            Uri.parse("https://github.com/MiguelDLM/strogoff")
+                        )
+                        context.startActivity(intent)
+                    }
+            ) {
+                ListItem(
+                    leadingContent = {
+                        Icon(
+                            Icons.Default.Code,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    headlineContent = { Text("Desarrollado por MiguelDLM") },
+                    supportingContent = { Text("github.com/MiguelDLM/strogoff") },
+                    trailingContent = {
+                        Icon(
+                            Icons.Default.OpenInNew,
+                            contentDescription = "Open GitHub",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                )
+            }
         }
     }
 }

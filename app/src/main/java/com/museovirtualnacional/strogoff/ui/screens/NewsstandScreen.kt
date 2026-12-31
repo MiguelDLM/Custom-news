@@ -714,7 +714,8 @@ fun NewsstandScreen(
                     val err = newsRepository.addFeed(url, title, cats, "Global")
                     if (err == null) { snackbarHostState.showSnackbar("Added $title") }
                     err
-                }
+                },
+                onDiscover = { url -> newsRepository.discoverFeeds(url) }
             )
         }
 
@@ -876,15 +877,28 @@ fun CategoryDropdown(
 fun AddFeedDialog(
     onDismiss: () -> Unit,
     existingCategories: List<String>,
-    onAdd: suspend (String, String, String) -> String?
+    onAdd: suspend (String, String, String) -> String?,
+    onDiscover: suspend (String) -> List<Pair<String, String>> = { emptyList() }
 ) {
     var title by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
     var category by remember { mutableStateOf(existingCategories.firstOrNull() ?: "General") }
     var isLoading by remember { mutableStateOf(false) }
+    var isDiscovering by remember { mutableStateOf(false) }
+    var discoveredFeeds by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var success by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val noFeedsFoundText = stringResource(R.string.no_feeds_found)
+
+    fun extractDomain(rawUrl: String): String {
+        val normalized = rawUrl.trim().let {
+            if (it.startsWith("http://") || it.startsWith("https://")) it else "https://$it"
+        }
+        return runCatching {
+            java.net.URI(normalized).host?.removePrefix("www.") ?: rawUrl.trim()
+        }.getOrDefault(rawUrl.trim())
+    }
 
     AlertDialog(
         onDismissRequest = { if (!isLoading) onDismiss() },
@@ -900,11 +914,24 @@ fun AddFeedDialog(
                 Spacer(modifier = Modifier.height(8.dp))
                 TextField(
                     value = url,
-                    onValueChange = { url = it; errorMsg = null; success = false },
+                    onValueChange = {
+                        url = it
+                        errorMsg = null
+                        success = false
+                        discoveredFeeds = emptyList()
+                    },
                     label = { Text(stringResource(R.string.url)) },
                     modifier = Modifier.fillMaxWidth(),
                     isError = errorMsg != null
                 )
+                if (isDiscovering) {
+                    Text(
+                        text = stringResource(R.string.discovering_feeds),
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
                 if (errorMsg != null) {
                     Text(
                         text = errorMsg!!,
@@ -912,6 +939,64 @@ fun AddFeedDialog(
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(top = 2.dp)
                     )
+                }
+                if (discoveredFeeds.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = stringResource(R.string.select_feed),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 180.dp)
+                    ) {
+                        items(discoveredFeeds) { (feedUrl, feedTitle) ->
+                            val domain = extractDomain(url)
+                            val resolvedTitle = feedTitle.ifBlank { title.ifBlank { domain } }
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp)
+                                    .clickable(enabled = !isLoading) {
+                                        isLoading = true
+                                        errorMsg = null
+                                        scope.launch {
+                                            val subErr = onAdd(resolvedTitle, feedUrl, category)
+                                            if (subErr == null) {
+                                                success = true
+                                                kotlinx.coroutines.delay(600)
+                                                onDismiss()
+                                            } else {
+                                                errorMsg = subErr
+                                            }
+                                            isLoading = false
+                                        }
+                                    },
+                                shape = RoundedCornerShape(8.dp),
+                                tonalElevation = 2.dp
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                    Text(
+                                        text = resolvedTitle,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = feedUrl,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 CategoryDropdown(
@@ -927,20 +1012,50 @@ fun AddFeedDialog(
                     if (!isLoading && !success) {
                         isLoading = true
                         errorMsg = null
+                        discoveredFeeds = emptyList()
                         scope.launch {
-                            val err = onAdd(title, url, category)
+                            val domain = extractDomain(url)
+                            val effectiveTitle = title.ifBlank { domain }
+                            val err = onAdd(effectiveTitle, url, category)
                             if (err == null) {
                                 success = true
                                 kotlinx.coroutines.delay(600)
                                 onDismiss()
                             } else {
-                                errorMsg = err
+                                isDiscovering = true
+                                val discovered = try {
+                                    onDiscover(url)
+                                } catch (_: Exception) {
+                                    emptyList()
+                                } finally {
+                                    isDiscovering = false
+                                }
+                                when {
+                                    discovered.size == 1 -> {
+                                        val (feedUrl, feedTitle) = discovered[0]
+                                        val resolvedTitle = feedTitle.ifBlank { title.ifBlank { domain } }
+                                        val subErr = onAdd(resolvedTitle, feedUrl, category)
+                                        if (subErr == null) {
+                                            success = true
+                                            kotlinx.coroutines.delay(600)
+                                            onDismiss()
+                                        } else {
+                                            errorMsg = subErr
+                                        }
+                                    }
+                                    discovered.size > 1 -> {
+                                        discoveredFeeds = discovered
+                                    }
+                                    else -> {
+                                        errorMsg = "$err — $noFeedsFoundText"
+                                    }
+                                }
                             }
                             isLoading = false
                         }
                     }
                 },
-                enabled = url.isNotBlank() && title.isNotBlank() && !isLoading
+                enabled = url.isNotBlank() && !isLoading
             ) {
                 when {
                     isLoading -> CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)

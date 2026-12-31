@@ -1,6 +1,7 @@
 package com.museovirtualnacional.strogoff
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
@@ -23,6 +24,7 @@ import androidx.navigation.compose.*
 import androidx.navigation.navArgument
 import com.museovirtualnacional.strogoff.data.repository.NotificationHelper
 import com.museovirtualnacional.strogoff.data.repository.NotificationPermissionManager
+import com.museovirtualnacional.strogoff.data.repository.SettingsRepository
 import com.museovirtualnacional.strogoff.ui.screens.HomeScreen
 import com.museovirtualnacional.strogoff.ui.screens.NewsstandScreen
 import com.museovirtualnacional.strogoff.ui.screens.ReaderScreen
@@ -36,9 +38,25 @@ import java.nio.charset.StandardCharsets
 import java.util.Locale
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 
 class MainActivity : ComponentActivity() {
     private val _intentFlow = MutableSharedFlow<Intent>(replay = 1, extraBufferCapacity = 1)
+    private var appliedLanguage: String = "en"
+
+    override fun attachBaseContext(newBase: Context) {
+        val lang = try {
+            runBlocking { SettingsRepository(newBase).language.first() }
+        } catch (_: Exception) {
+            "en"
+        }
+        val locale = Locale(lang)
+        Locale.setDefault(locale)
+        val config = Configuration(newBase.resources.configuration).apply {
+            setLocale(locale)
+        }
+        super.attachBaseContext(newBase.createConfigurationContext(config))
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -50,19 +68,23 @@ class MainActivity : ComponentActivity() {
         intent?.let { _intentFlow.tryEmit(it) }
         
         val app = application as NewsApplication
+        appliedLanguage = try {
+            runBlocking { app.settingsRepository.language.first() }
+        } catch (_: Exception) {
+            "en"
+        }
         
         setContent {
             val theme by app.settingsRepository.theme.collectAsState(initial = "system")
-            val language by app.settingsRepository.language.collectAsState(initial = "en")
+            val language by app.settingsRepository.language.collectAsState(initial = appliedLanguage)
             val textSize by app.settingsRepository.textSize.collectAsState(initial = 1.0f)
 
-            // Apply Language
+            // Apply Language via activity recreation when preference changes
             LaunchedEffect(language) {
-                val locale = Locale(language)
-                Locale.setDefault(locale)
-                val config = Configuration()
-                config.setLocale(locale)
-                baseContext.resources.updateConfiguration(config, baseContext.resources.displayMetrics)
+                if (language != appliedLanguage) {
+                    appliedLanguage = language
+                    recreate()
+                }
             }
 
             // Determine Dark Mode

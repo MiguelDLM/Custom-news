@@ -1,0 +1,23 @@
+{
+  "name": "news-app",
+  "version": "1.0.0",
+  "description": "[![GitHub release (latest by date)](https://img.shields.io/github/v/release/MiguelDLM/strogoff?label=Latest%20Release)](https://github.com/MiguelDLM/strogoff/releases/latest) [![GitHub top language](https://img.shields.io/github/languages/top/MiguelDLM/strogoff)](https://github.com/MiguelDLM/strogoff) [![GitHub all releases](https://img.shields.io/github/downloads/MiguelDLM/strogoff/total)](https://github.com/MiguelDLM/strogoff/releases)",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MiguelDLM/strogoff.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/MiguelDLM/strogoff/issues"
+  },
+  "homepage": "https://github.com/MiguelDLM/strogoff#readme",
+  "devDependencies": {
+    "playwright": "^1.48.0"
+  }
+}

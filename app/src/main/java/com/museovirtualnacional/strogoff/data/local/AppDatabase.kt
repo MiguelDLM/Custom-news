@@ -26,7 +26,7 @@ import com.museovirtualnacional.strogoff.data.local.entity.SearchHistoryEntity
         InteractionEventEntity::class,
         ExplicitRuleEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 @TypeConverters(Converters::class)

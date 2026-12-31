@@ -2,12 +2,13 @@ package com.museovirtualnacional.strogoff.util
 
 import android.util.Xml
 import com.museovirtualnacional.strogoff.domain.model.Article
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.jsoup.Jsoup
 import org.xmlpull.v1.XmlPullParser
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.text.SimpleDateFormat
-import java.util.Locale
 import java.util.regex.Pattern
 
 class RssParser {
@@ -18,50 +19,97 @@ class RssParser {
         var connection: HttpURLConnection? = null
         var responseCode = 0
 
-        while (redirectCount < 5) {
-            val url = URL(currentUrl)
-            connection = url.openConnection() as HttpURLConnection
-            connection.connectTimeout = 15000
-            connection.readTimeout = 15000
-            connection.requestMethod = "GET"
-            connection.setRequestProperty("User-Agent", "NewsReader/1.0 (Mobile)")
-            connection.instanceFollowRedirects = false // Disable auto-redirect to handle protocol changes manually
-            connection.connect()
+        try {
+            while (redirectCount < 5) {
+                val url = URL(currentUrl)
+                connection = url.openConnection() as HttpURLConnection
+                connection.connectTimeout = 15000
+                connection.readTimeout = 15000
+                connection.requestMethod = "GET"
+                connection.setRequestProperty("User-Agent", "NewsReader/1.0 (Mobile)")
+                connection.instanceFollowRedirects = false // Disable auto-redirect to handle protocol changes manually
+                connection.connect()
 
-            responseCode = connection.responseCode
-            if (responseCode == HttpURLConnection.HTTP_MOVED_PERM || 
-                responseCode == HttpURLConnection.HTTP_MOVED_TEMP || 
-                responseCode == HttpURLConnection.HTTP_SEE_OTHER || 
-                responseCode == 307 || 
-                responseCode == 308) {
-                
-                val newUrl = connection.getHeaderField("Location")
-                if (newUrl == null) break
-                currentUrl = newUrl
-                redirectCount++
-            } else {
-                break
+                responseCode = connection.responseCode
+                if (responseCode == HttpURLConnection.HTTP_MOVED_PERM ||
+                    responseCode == HttpURLConnection.HTTP_MOVED_TEMP ||
+                    responseCode == HttpURLConnection.HTTP_SEE_OTHER ||
+                    responseCode == 307 ||
+                    responseCode == 308
+                ) {
+                    val newUrl = connection.getHeaderField("Location")
+                    connection.disconnect()
+                    connection = null
+                    if (newUrl == null) break
+                    currentUrl = try {
+                        URL(URL(currentUrl), newUrl).toString()
+                    } catch (_: Exception) {
+                        newUrl
+                    }
+                    redirectCount++
+                } else {
+                    break
+                }
             }
-        }
 
-        if (connection == null || responseCode != HttpURLConnection.HTTP_OK) {
-            throw IllegalStateException("Unexpected response code: $responseCode")
-        }
+            if (connection == null || responseCode != HttpURLConnection.HTTP_OK) {
+                throw IllegalStateException("Unexpected response code: $responseCode")
+            }
 
-        val contentType = connection.contentType
-        // Basic check for HTML content which usually means it's not a feed
-        if (contentType != null && contentType.contains("text/html")) {
-             // Peek at content to see if it's really HTML or just misconfigured XML
-             // But usually text/html is a webpage.
-             // We can read the first few bytes to check for <?xml or <rss or <feed
-        }
-
-        connection.inputStream.use { inputStream ->
-            return parseFeed(inputStream)
+            connection.inputStream.use { inputStream ->
+                return parseFeed(inputStream, currentUrl)
+            }
+        } finally {
+            connection?.disconnect()
         }
     }
 
-    private fun parseFeed(inputStream: InputStream): List<Article> {
+    suspend fun discoverFeedUrls(pageUrl: String): List<Pair<String, String>> = withContext(Dispatchers.IO) {
+        val cleanPath = pageUrl.substringBefore('?').substringBefore('#').lowercase()
+        if (cleanPath.endsWith(".xml") || cleanPath.endsWith(".rss") || cleanPath.endsWith(".atom")) {
+            return@withContext listOf(pageUrl to "")
+        }
+
+        val response = Jsoup.connect(pageUrl)
+            .userAgent("NewsReader/1.0 (Mobile)")
+            .timeout(10000)
+            .ignoreContentType(true)
+            .execute()
+
+        val contentType = response.contentType()?.lowercase().orEmpty()
+        if ((contentType.contains("xml") || contentType.contains("rss") || contentType.contains("atom")) &&
+            !contentType.contains("html")
+        ) {
+            return@withContext listOf(pageUrl to "")
+        }
+
+        val doc = response.parse()
+        val baseUrl = doc.location().ifBlank { pageUrl }
+        val results = mutableListOf<Pair<String, String>>()
+
+        for (link in doc.select("link[rel][href]")) {
+            val relTokens = link.attr("rel").lowercase().split(Regex("\\s+"))
+            val type = link.attr("type").lowercase().trim()
+            if ("alternate" in relTokens && (type == "application/rss+xml" || type == "application/atom+xml")) {
+                val rawHref = link.attr("href").trim()
+                if (rawHref.isEmpty()) continue
+                val absUrl = link.absUrl("href").ifBlank {
+                    try {
+                        URL(URL(baseUrl), rawHref).toString()
+                    } catch (_: Exception) {
+                        ""
+                    }
+                }
+                if (absUrl.isNotBlank()) {
+                    results.add(absUrl to link.attr("title").trim())
+                }
+            }
+        }
+
+        results.distinctBy { it.first }
+    }
+
+    private fun parseFeed(inputStream: InputStream, baseUrl: String): List<Article> {
         val parser = Xml.newPullParser()
         parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
         parser.setInput(inputStream, null)
@@ -116,11 +164,11 @@ class RssParser {
                             // Atom may use summary or content
                             "description", "summary", "content", "content:encoded" -> {
                                 val text = readText(parser)
-                                if (currentDescription == null || (name == "content:encoded" && text.length > (currentDescription?.length ?: 0))) {
+                                if (currentDescription == null || (name.equals("content:encoded", ignoreCase = true) && text.length > (currentDescription?.length ?: 0))) {
                                     currentDescription = text
                                 }
                                 if (currentImageUrl == null) {
-                                    currentImageUrl = extractImageFromHtml(currentDescription)
+                                    currentImageUrl = extractImageFromHtml(currentDescription, baseUrl)
                                 }
                             }
                             // pubDate in RSS, updated in Atom
@@ -182,18 +230,25 @@ class RssParser {
         return sb.toString()
     }
 
-    private fun extractImageFromHtml(html: String?): String? {
+    private fun extractImageFromHtml(html: String?, baseUrl: String): String? {
         if (html == null) return null
-        val matcher = Pattern.compile("src=\"([^\"]+)\"").matcher(html)
+        val matcher = Pattern.compile("src=[\"']([^\"']+)[\"']").matcher(html)
         return if (matcher.find()) {
-            matcher.group(1)
+            val rawUrl = matcher.group(1)?.trim().orEmpty()
+            if (rawUrl.isEmpty()) return null
+            try {
+                URL(URL(baseUrl), rawUrl).toString()
+            } catch (_: Exception) {
+                rawUrl
+            }
         } else {
             null
         }
     }
 
     private fun isImageExtension(url: String): Boolean {
-        return url.endsWith(".jpg") || url.endsWith(".png") || url.endsWith(".jpeg") || url.endsWith(".webp")
+        val path = url.substringBefore('?').substringBefore('#').lowercase()
+        return path.endsWith(".jpg") || path.endsWith(".png") || path.endsWith(".jpeg") || path.endsWith(".webp") || path.endsWith(".gif")
     }
 
     private fun cleanHtml(html: String?): String? {

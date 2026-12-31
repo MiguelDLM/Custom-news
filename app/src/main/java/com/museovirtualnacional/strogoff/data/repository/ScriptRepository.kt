@@ -6,6 +6,7 @@ import com.museovirtualnacional.strogoff.data.local.entity.ScriptEntity
 import kotlinx.coroutines.flow.Flow
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.net.URI
 import java.net.URLEncoder
 
 data class StoreScriptItem(
@@ -35,7 +36,20 @@ class ScriptRepository(private val scriptDao: ScriptDao) {
     val allScripts: Flow<List<ScriptEntity>> = scriptDao.getAllScripts()
 
     suspend fun getScriptsForUrl(url: String): List<ScriptEntity> {
-        return scriptDao.getScriptsForUrl(url)
+        val host = try {
+            URI(url).host?.lowercase()?.removePrefix("www.")
+        } catch (_: Exception) {
+            null
+        } ?: ""
+
+        return scriptDao.getEnabledScripts().filter { script ->
+            val pattern = script.domainMatch.trim().lowercase().removePrefix("www.")
+            when {
+                pattern == "*" || pattern == "all" -> true
+                host.isBlank() || pattern.isBlank() -> false
+                else -> host == pattern || host.endsWith(".$pattern")
+            }
+        }
     }
 
     suspend fun addScript(domain: String, code: String) {
@@ -181,6 +195,7 @@ class ScriptRepository(private val scriptDao: ScriptDao) {
         try {
             val req = Request.Builder().url(scriptSummary.url).header("User-Agent", "NewsReaderScriptable/1.0").get().build()
             http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
                 return resp.body?.string()
             }
         } catch (e: Exception) {
@@ -196,7 +211,7 @@ class ScriptRepository(private val scriptDao: ScriptDao) {
 
     companion object {
         const val STORE_MANIFEST_URL =
-            "https://raw.githubusercontent.com/MiguelDLM/Custom-news/main/store/scripts.json"
+            "https://raw.githubusercontent.com/MiguelDLM/strogoff/main/store/scripts.json"
     }
 
     /**

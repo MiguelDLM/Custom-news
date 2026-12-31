@@ -57,4 +57,16 @@ interface ArticleDao {
 
     @Query("UPDATE articles SET isRead = 1 WHERE link = :link")
     suspend fun markReadByLink(link: String)
+
+    @Query("DELETE FROM articles WHERE isSaved = 0 AND pubDateMillis > 0 AND pubDateMillis < :cutoffMillis")
+    suspend fun pruneOldUnsaved(cutoffMillis: Long)
+
+    @Query("UPDATE articles SET isRead = 1 WHERE isRead = 0")
+    suspend fun markAllAsRead()
+
+    @Query("UPDATE articles SET isRead = 1 WHERE category = :category COLLATE NOCASE AND isRead = 0")
+    suspend fun markCategoryAsRead(category: String)
+
+    @Query("UPDATE articles SET cachedHtml = :html WHERE link = :link")
+    suspend fun updateCachedHtml(link: String, html: String)
 }

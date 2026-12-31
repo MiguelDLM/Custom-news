@@ -21,6 +21,9 @@ interface ScriptDao {
     @Query("SELECT * FROM scripts WHERE isEnabled = 1 AND (domainMatch = '*' OR domainMatch = 'all' OR :url LIKE '%' || domainMatch || '%')")
     suspend fun getScriptsForUrl(url: String): List<ScriptEntity>
 
+    @Query("SELECT * FROM scripts WHERE isEnabled = 1")
+    suspend fun getEnabledScripts(): List<ScriptEntity>
+
     @Query("SELECT * FROM scripts WHERE domainMatch = :domain LIMIT 1")
     suspend fun getScriptByDomain(domain: String): ScriptEntity?
 

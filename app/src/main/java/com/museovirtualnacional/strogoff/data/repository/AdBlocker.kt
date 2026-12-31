@@ -39,29 +39,183 @@ object AdBlocker {
     val COSMETIC_AD_HIDE_JS: String = """
         (function() {
             try {
-                if (document.getElementById('strogoff-adblock-css')) return;
-                var style = document.createElement('style');
-                style.id = 'strogoff-adblock-css';
-                style.textContent = [
-                    'ins.adsbygoogle',
-                    '[id^="google_ads_iframe"]',
-                    '[id^="div-gpt-ad"]',
-                    '[class*="adsbygoogle"]',
-                    '[data-ad-slot]',
-                    '[data-ad-client]',
-                    '[data-google-query-id]',
-                    '.OUTBRAIN',
-                    '[id^="taboola-"]',
-                    '.trc_rbox_container',
-                    '.mgbox',
-                    '.teads-inread',
-                    'iframe[src*="doubleclick.net"]',
-                    'iframe[src*="googlesyndication.com"]',
-                    'iframe[src*="amazon-adsystem.com"]',
-                    'iframe[src*="taboola.com"]',
-                    'iframe[src*="outbrain.com"]'
-                ].join(', ') + ' { display: none !important; visibility: hidden !important; height: 0 !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; }';
-                (document.head || document.documentElement).appendChild(style);
+                if (!document.getElementById('strogoff-adblock-css')) {
+                    var style = document.createElement('style');
+                    style.id = 'strogoff-adblock-css';
+                    style.textContent = [
+                        'ins.adsbygoogle',
+                        '[id^="google_ads_iframe"]',
+                        '[id^="div-gpt-ad"]',
+                        '[id*="gpt_unit"]',
+                        '[class*="adsbygoogle"]',
+                        '[data-ad-slot]',
+                        '[data-ad-client]',
+                        '[data-google-query-id]',
+                        '[data-ad-unit]',
+                        '[data-adunit]',
+                        '.OUTBRAIN',
+                        '[data-widget-id*="taboola"]',
+                        '[id^="taboola-"]',
+                        '.trc_rbox_container',
+                        '.trc_related_container',
+                        '.mgbox',
+                        '[id^="mgid"]',
+                        '.teads-inread',
+                        '.teads-ui-components',
+                        '[class*="teads"]',
+                        '[id^="criteo"]',
+                        '.revcontent',
+                        '[id^="rc-widget"]',
+                        '[class*="ad-container"]',
+                        '[class*="ad_container"]',
+                        '[class*="ad-wrapper"]',
+                        '[class*="ad_wrapper"]',
+                        '[class*="wrapperad"]',
+                        '[class*="topleader"]',
+                        '[class*="ad-slot"]',
+                        '[class*="ad_slot"]',
+                        '[class*="ad-banner"]',
+                        '[class*="ad_banner"]',
+                        '[class*="ad-box"]',
+                        '[class*="ad_box"]',
+                        '[class*="flower-box"]',
+                        '[class*="slide-player"]',
+                        '[class*="publicidad"]',
+                        '[id*="publicidad"]',
+                        '[class*="anuncio"]',
+                        '[id*="anuncio"]',
+                        '[aria-label*="advertisement" i]',
+                        '[aria-label*="publicidad" i]',
+                        'amp-ad',
+                        'amp-embed',
+                        'iframe[src*="doubleclick.net"]',
+                        'iframe[src*="googlesyndication.com"]',
+                        'iframe[src*="amazon-adsystem.com"]',
+                        'iframe[src*="taboola.com"]',
+                        'iframe[src*="outbrain.com"]',
+                        'iframe[src*="criteo."]',
+                        'iframe[src*="teads.tv"]',
+                        'iframe[src*="adnxs.com"]'
+                    ].join(', ') + ' { display: none !important; visibility: hidden !important; height: 0 !important; min-height: 0 !important; max-height: 0 !important; margin: 0 !important; padding: 0 !important; border: 0 !important; overflow: hidden !important; }';
+                    (document.head || document.documentElement).appendChild(style);
+                }
+
+                var AD_LABEL_RE = /^(publicidad|anuncio|anuncios|advertisement|sponsored|patrocinado|contenido patrocinado|ad)$/i;
+                var AD_ATTR_RE = /(^|[-_\s])(ad|ads|adsense|adslot|adunit|banner|dfp|gpt|publi|publicidad|anuncio|taboola|outbrain|teads|mgid|criteo|sponsor)([-_\s]|$)/i;
+                var AD_URL_RE = /(doubleclick\.net|googlesyndication\.com|googleadservices\.com|adservice\.google|taboola\.com|outbrain\.com|teads\.tv|criteo\.|adnxs\.com|amazon-adsystem\.com|mgid\.com|revcontent\.com|\/ads\/|\/pagead\/|\/gampad\/)/i;
+
+                function collapseEl(el) {
+                    if (!el || !el.style) return;
+                    el.style.setProperty('display', 'none', 'important');
+                    el.style.setProperty('height', '0', 'important');
+                    el.style.setProperty('min-height', '0', 'important');
+                    el.style.setProperty('margin', '0', 'important');
+                    el.style.setProperty('padding', '0', 'important');
+                }
+
+                function collapseEmptyParents(el) {
+                    var curr = el ? el.parentElement : null;
+                    for (var depth = 0; depth < 3 && curr; depth++) {
+                        var tag = curr.tagName;
+                        if (tag === 'BODY' || tag === 'HTML' || tag === 'MAIN' || tag === 'ARTICLE') break;
+                        var text = (curr.innerText || '').trim();
+                        var hasMeaningfulText = text.length > 30 && !AD_LABEL_RE.test(text);
+                        var hasLiveMedia = false;
+                        var imgs = curr.querySelectorAll('img, video');
+                        for (var i = 0; i < imgs.length; i++) {
+                            var m = imgs[i];
+                            if (m === el) continue;
+                            var st = window.getComputedStyle(m);
+                            if (st && st.display !== 'none' && (m.tagName === 'VIDEO' || m.naturalWidth > 1)) {
+                                hasLiveMedia = true;
+                                break;
+                            }
+                        }
+                        if (!hasMeaningfulText && !hasLiveMedia) {
+                            collapseEl(curr);
+                            curr = curr.parentElement;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+
+                function cleanBrokenMedia(root) {
+                    if (!root || !root.querySelectorAll) return;
+                    var imgs = root.querySelectorAll('img');
+                    for (var i = 0; i < imgs.length; i++) {
+                        var img = imgs[i];
+                        var src = img.getAttribute('src') || img.currentSrc || '';
+                        var isBroken = img.complete && img.naturalWidth === 0 && src.length > 0;
+                        var isTinyTracker = img.complete && img.naturalWidth === 1 && img.naturalHeight === 1;
+                        if (isBroken || isTinyTracker || AD_URL_RE.test(src)) {
+                            collapseEl(img);
+                            collapseEmptyParents(img);
+                        }
+                    }
+                    var frames = root.querySelectorAll('iframe');
+                    for (var j = 0; j < frames.length; j++) {
+                        var fr = frames[j];
+                        var fsrc = fr.getAttribute('src') || '';
+                        var clsId = (fr.id || '') + ' ' + (fr.className || '');
+                        if (AD_URL_RE.test(fsrc) || AD_ATTR_RE.test(clsId)) {
+                            collapseEl(fr);
+                            collapseEmptyParents(fr);
+                        }
+                    }
+                    var blocks = root.querySelectorAll('div, aside, section, span, p');
+                    for (var k = 0; k < blocks.length; k++) {
+                        var b = blocks[k];
+                        if (b.tagName === 'BODY' || b.tagName === 'HTML' || b.tagName === 'MAIN' || b.tagName === 'ARTICLE') continue;
+                        var clsIdB = (b.id || '') + ' ' + (b.className || '');
+                        if (/(^|\s)(box_[a-z0-9]+|wrapperad|topleader\w*|flower-box\w*)(\s|$)/i.test(clsIdB)) {
+                            collapseEl(b);
+                            continue;
+                        }
+                        if (b.children.length <= 2) {
+                            var txt = (b.innerText || '').trim();
+                            if (txt.length > 0 && txt.length <= 28 && AD_LABEL_RE.test(txt)) {
+                                collapseEl(b);
+                                collapseEmptyParents(b);
+                                continue;
+                            }
+                        }
+                        // Universal empty reserved-height box collapse (e.g. min-height: 250px ad slots left empty after JS/image block)
+                        var h = b.offsetHeight || 0;
+                        if (h >= 60) {
+                            var bText = (b.innerText || '').trim();
+                            if (bText.length === 0 && !b.querySelector('img, video, svg, canvas, input, button, textarea, select')) {
+                                collapseEl(b);
+                            }
+                        }
+                    }
+                }
+
+                if (!window.__strogoffAdObserverAttached) {
+                    window.__strogoffAdObserverAttached = true;
+                    document.addEventListener('error', function(ev) {
+                        var t = ev && ev.target;
+                        if (t && t.tagName === 'IMG') {
+                            collapseEl(t);
+                            collapseEmptyParents(t);
+                        }
+                    }, true);
+
+                    var timer = null;
+                    var obs = new MutationObserver(function() {
+                        if (timer) return;
+                        timer = setTimeout(function() {
+                            timer = null;
+                            cleanBrokenMedia(document);
+                        }, 250);
+                    });
+                    var targetNode = document.body || document.documentElement;
+                    if (targetNode) {
+                        obs.observe(targetNode, { childList: true, subtree: true });
+                    }
+                }
+
+                cleanBrokenMedia(document);
             } catch (e) {}
         })();
     """.trimIndent()

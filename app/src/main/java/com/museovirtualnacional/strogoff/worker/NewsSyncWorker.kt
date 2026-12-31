@@ -32,14 +32,10 @@ class NewsSyncWorker(
             return Result.success()
         }
 
-        val viralEnabled = settings.notifViralEnabled.first()
-        val topicsEnabled = settings.notifTopicsEnabled.first()
-        if (!viralEnabled && !topicsEnabled) {
-            return Result.success()
-        }
-
         return try {
             app.newsRepository.syncFeeds()
+            val cutoffMillis = System.currentTimeMillis() - 14L * 24L * 3_600_000L
+            app.database.articleDao().pruneOldUnsaved(cutoffMillis)
             Result.success()
         } catch (_: Exception) {
             Result.retry()
@@ -91,30 +87,33 @@ object NewsNotificationScheduler {
         val wifiOnly = settingsRepository.notifWifiOnly.first()
         val morningEnabled = settingsRepository.notifMorningEnabled.first()
         val morningHour = settingsRepository.notifMorningHour.first()
-        val viralEnabled = settingsRepository.notifViralEnabled.first()
-        val topicsEnabled = settingsRepository.notifTopicsEnabled.first()
+        val refreshInterval = settingsRepository.refreshInterval.first()
+
+        val intervalMinutes = when (refreshInterval) {
+            "15_min" -> 15L
+            "30_min" -> 30L
+            "1_hour" -> 60L
+            "daily" -> 24L * 60L
+            else -> 30L
+        }
 
         val workManager = WorkManager.getInstance(context)
 
-        if (viralEnabled || topicsEnabled) {
-            val networkType = if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
-            val syncConstraints = Constraints.Builder()
-                .setRequiredNetworkType(networkType)
-                .setRequiresBatteryNotLow(true)
-                .build()
+        val networkType = if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
+        val syncConstraints = Constraints.Builder()
+            .setRequiredNetworkType(networkType)
+            .setRequiresBatteryNotLow(true)
+            .build()
 
-            val syncRequest = PeriodicWorkRequestBuilder<NewsSyncWorker>(2, TimeUnit.HOURS)
-                .setConstraints(syncConstraints)
-                .build()
+        val syncRequest = PeriodicWorkRequestBuilder<NewsSyncWorker>(intervalMinutes, TimeUnit.MINUTES)
+            .setConstraints(syncConstraints)
+            .build()
 
-            workManager.enqueueUniquePeriodicWork(
-                PERIODIC_SYNC_WORK,
-                ExistingPeriodicWorkPolicy.UPDATE,
-                syncRequest
-            )
-        } else {
-            workManager.cancelUniqueWork(PERIODIC_SYNC_WORK)
-        }
+        workManager.enqueueUniquePeriodicWork(
+            PERIODIC_SYNC_WORK,
+            ExistingPeriodicWorkPolicy.UPDATE,
+            syncRequest
+        )
 
         if (morningEnabled) {
             val initialDelayMinutes = computeInitialDelayMinutes(morningHour)

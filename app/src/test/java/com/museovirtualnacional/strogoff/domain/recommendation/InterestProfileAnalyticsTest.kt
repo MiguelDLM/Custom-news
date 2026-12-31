@@ -73,7 +73,7 @@ class InterestProfileAnalyticsTest {
     }
 
     @Test
-    fun `StoryClusterEngine collapses repeated weather templates from same feed`() {
+    fun `StoryClusterEngine excludes weather templates completely`() {
         val feeds = mapOf(1 to FeedEntity(id = 1, title = "El Heraldo", url = "https://heraldo.test"))
         val now = System.currentTimeMillis()
         val articles = listOf(
@@ -82,6 +82,6 @@ class InterestProfileAnalyticsTest {
             ArticleEntity(id = 3L, feedId = 1, title = "Clima en Puebla hoy", link = "https://h/3", description = null, imageUrl = null, pubDate = "", pubDateMillis = now - 2000L)
         )
         val clusters = StoryClusterEngine.clusterArticles(articles, feeds, nowMillis = now)
-        assertEquals(1, clusters.size)
+        assertEquals(0, clusters.size)
     }
 }

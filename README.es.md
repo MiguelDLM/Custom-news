@@ -1,8 +1,8 @@
 # Strogoff
 
-[![GitHub release (latest by date)](https://img.shields.io/github/v/release/MiguelDLM/Custom-news?label=Última%20Versión)](https://github.com/MiguelDLM/Custom-news/releases/latest)
-[![GitHub top language](https://img.shields.io/github/languages/top/MiguelDLM/Custom-news)](https://github.com/MiguelDLM/Custom-news)
-[![GitHub all releases](https://img.shields.io/github/downloads/MiguelDLM/Custom-news/total?label=Descargas)](https://github.com/MiguelDLM/Custom-news/releases)
+[![GitHub release (latest by date)](https://img.shields.io/github/v/release/MiguelDLM/strogoff?label=Última%20Versión)](https://github.com/MiguelDLM/strogoff/releases/latest)
+[![GitHub top language](https://img.shields.io/github/languages/top/MiguelDLM/strogoff)](https://github.com/MiguelDLM/strogoff)
+[![GitHub all releases](https://img.shields.io/github/downloads/MiguelDLM/strogoff/total?label=Descargas)](https://github.com/MiguelDLM/strogoff/releases)
 
 [**Read in English**](README.md)
 
@@ -31,7 +31,7 @@
 
 ## Instalación
 
-Descarga el último APK desde la página de [Releases](https://github.com/MiguelDLM/Custom-news/releases).
+Descarga el último APK desde la página de [Releases](https://github.com/MiguelDLM/strogoff/releases).
 
 ## Tecnologías Usadas
 
