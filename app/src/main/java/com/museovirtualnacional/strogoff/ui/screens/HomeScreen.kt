@@ -19,6 +19,9 @@ import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.ThumbDown
+import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DynamicFeed
@@ -74,6 +77,7 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val feedbackAppliedText = stringResource(R.string.feedback_applied)
+    val allMarkedReadText = stringResource(R.string.all_marked_read)
 
     fun showFeedbackSnackbar() {
         scope.launch {
@@ -116,9 +120,10 @@ fun HomeScreen(
     var isSearchActive by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
 
-    // Sorting State
+    // Sorting & Filter State
     var sortByDate by rememberSaveable { mutableStateOf(true) } // true = Date/Ranked, false = Source
     var showSortMenu by remember { mutableStateOf(false) }
+    val unreadOnly by newsRepository.unreadOnly.collectAsState(initial = false)
 
     // Hot cached StateFlows from NewsRepository (instant 0ms return from ReaderScreen!)
     val topStoriesRaw by newsRepository.topStoriesClusters.collectAsState()
@@ -135,23 +140,25 @@ fun HomeScreen(
     val isClusterTab = searchQuery.isEmpty() &&
         (currentCategoryKey == "Top Stories" || currentCategoryKey == "For You")
 
-    val clusters = remember(currentCategoryKey, topStoriesRaw, forYouRaw, sortByDate, feedsById) {
+    val clusters = remember(currentCategoryKey, topStoriesRaw, forYouRaw, sortByDate, unreadOnly, feedsById) {
         val raw = when (currentCategoryKey) {
             "Top Stories" -> topStoriesRaw
             "For You" -> forYouRaw
             else -> emptyList()
         }
-        if (sortByDate) raw else raw.sortedBy { resolveSourceName(it.primaryArticle, feedsById).lowercase() }
+        val filtered = if (unreadOnly) raw.filter { !it.primaryArticle.isRead } else raw
+        if (sortByDate) filtered else filtered.sortedBy { resolveSourceName(it.primaryArticle, feedsById).lowercase() }
     }
 
-    val articles = remember(currentCategoryKey, searchQuery, savedRaw, categoryOrSearchArticles, sortByDate) {
-        if (searchQuery.isNotEmpty()) {
+    val articles = remember(currentCategoryKey, searchQuery, savedRaw, categoryOrSearchArticles, sortByDate, unreadOnly) {
+        val base = if (searchQuery.isNotEmpty()) {
             categoryOrSearchArticles
         } else if (currentCategoryKey == "Saved") {
             sortArticles(savedRaw, sortByDate)
         } else {
             categoryOrSearchArticles
         }
+        if (unreadOnly && currentCategoryKey != "Saved") base.filter { !it.isRead } else base
     }
 
     val isLoading = when {
@@ -369,6 +376,34 @@ fun HomeScreen(
                                         text = { Text("Source (A-Z)") },
                                         onClick = { sortByDate = false; showSortMenu = false }
                                     )
+                                    Divider()
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.unread_only)) },
+                                        trailingIcon = {
+                                            if (unreadOnly) {
+                                                Icon(Icons.Default.Check, contentDescription = null)
+                                            }
+                                        },
+                                        onClick = {
+                                            scope.launch { newsRepository.setUnreadOnly(!unreadOnly) }
+                                            showSortMenu = false
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.mark_all_read)) },
+                                        onClick = {
+                                            showSortMenu = false
+                                            scope.launch {
+                                                if (currentCategoryKey in listOf("Top Stories", "For You", "Saved")) {
+                                                    newsRepository.markAllAsRead()
+                                                } else {
+                                                    newsRepository.markCategoryAsRead(currentCategoryKey)
+                                                }
+                                                snackbarHostState.currentSnackbarData?.dismiss()
+                                                snackbarHostState.showSnackbar(allMarkedReadText)
+                                            }
+                                        }
+                                    )
                                 }
                             }
                             IconButton(onClick = onSettingsClick) {
@@ -538,6 +573,18 @@ fun HomeScreen(
                                             newsRepository.toggleSaveArticle(article.id, article.isSaved)
                                         }
                                     },
+                                    onLikeArticle = { article ->
+                                        scope.launch {
+                                            newsRepository.likeArticle(article)
+                                            showFeedbackSnackbar()
+                                        }
+                                    },
+                                    onDislikeArticle = { article ->
+                                        scope.launch {
+                                            newsRepository.dislikeArticle(article)
+                                            showFeedbackSnackbar()
+                                        }
+                                    },
                                     onBoostSource = { feedId ->
                                         scope.launch {
                                             newsRepository.boostSource(feedId)
@@ -630,6 +677,18 @@ fun HomeScreen(
                                 onToggleSave = {
                                     scope.launch {
                                         newsRepository.toggleSaveArticle(article.id, article.isSaved)
+                                    }
+                                },
+                                onLikeArticle = {
+                                    scope.launch {
+                                        newsRepository.likeArticle(article)
+                                        showFeedbackSnackbar()
+                                    }
+                                },
+                                onDislikeArticle = {
+                                    scope.launch {
+                                        newsRepository.dislikeArticle(article)
+                                        showFeedbackSnackbar()
                                     }
                                 },
                                 onHideArticle = {
@@ -759,6 +818,8 @@ fun StoryClusterCard(
     isMetered: Boolean = false,
     onArticleClick: (String) -> Unit,
     onToggleSave: (ArticleEntity) -> Unit,
+    onLikeArticle: ((ArticleEntity) -> Unit)? = null,
+    onDislikeArticle: ((ArticleEntity) -> Unit)? = null,
     onBoostSource: (Int) -> Unit,
     onMuteSource: (Int) -> Unit,
     onBoostTopic: (String) -> Unit,
@@ -918,6 +979,41 @@ fun StoryClusterCard(
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
                             modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+
+                if (onLikeArticle != null) {
+                    var liked by remember(primary.id) { mutableStateOf(false) }
+                    IconButton(
+                        onClick = {
+                            liked = true
+                            onLikeArticle(primary)
+                        },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ThumbUp,
+                            contentDescription = stringResource(R.string.like_article),
+                            tint = if (liked) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                if (onDislikeArticle != null) {
+                    IconButton(
+                        onClick = { onDislikeArticle(primary) },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ThumbDown,
+                            contentDescription = stringResource(R.string.dislike_article),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -1091,6 +1187,8 @@ fun NewsCard(
     sourceName: String,
     isMetered: Boolean = false,
     onToggleSave: (() -> Unit)? = null,
+    onLikeArticle: (() -> Unit)? = null,
+    onDislikeArticle: (() -> Unit)? = null,
     onHideArticle: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -1183,6 +1281,40 @@ fun NewsCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
+                if (onLikeArticle != null) {
+                    var liked by remember(article.id) { mutableStateOf(false) }
+                    IconButton(
+                        onClick = {
+                            liked = true
+                            onLikeArticle()
+                        },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ThumbUp,
+                            contentDescription = stringResource(R.string.like_article),
+                            tint = if (liked) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                if (onDislikeArticle != null) {
+                    IconButton(
+                        onClick = onDislikeArticle,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ThumbDown,
+                            contentDescription = stringResource(R.string.dislike_article),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
                 if (onToggleSave != null) {
                     IconButton(
                         onClick = onToggleSave,

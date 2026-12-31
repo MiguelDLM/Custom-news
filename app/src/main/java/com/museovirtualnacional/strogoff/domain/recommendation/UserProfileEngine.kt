@@ -55,6 +55,34 @@ object UserProfileEngine {
                         rawFeeds[feedId] = (rawFeeds[feedId] ?: 0.0) + weighted
                     }
                 }
+                "LIKE", "DISLIKE" -> {
+                    // Reinforce or penalize the topic/terms and category WITHOUT boosting/muting
+                    // the source feedId, so liking a story read elsewhere doesn't saturate one outlet.
+                    val article = event.articleId?.let { articlesById[it] }
+                    if (article != null) {
+                        val titleTokens = TextTokenizer.normalizeAndTokenize(article.title).distinct()
+                        val descTokens = TextTokenizer.normalizeAndTokenize(
+                            (article.description ?: "").take(200)
+                        ).distinct()
+                        for (token in titleTokens) {
+                            rawTerms[token] = (rawTerms[token] ?: 0.0) + weighted
+                        }
+                        val titleSet = titleTokens.toSet()
+                        for (token in descTokens) {
+                            if (token !in titleSet) {
+                                rawTerms[token] = (rawTerms[token] ?: 0.0) + weighted * 0.5
+                            }
+                        }
+                        if (article.category.isNotBlank()) {
+                            rawCategories[article.category] =
+                                (rawCategories[article.category] ?: 0.0) + weighted
+                        }
+                    } else if (!event.payload.isNullOrBlank()) {
+                        for (token in TextTokenizer.normalizeAndTokenize(event.payload).distinct()) {
+                            rawTerms[token] = (rawTerms[token] ?: 0.0) + weighted
+                        }
+                    }
+                }
                 else -> {
                     val article = event.articleId?.let { articlesById[it] }
                     val feedId = event.feedId ?: article?.feedId
@@ -537,10 +565,12 @@ object UserProfileEngine {
         return when (event.eventType.uppercase(Locale.ROOT)) {
             "SAVE" -> 3.0
             "SHARE" -> 2.5
+            "LIKE" -> 2.0
             "READ" -> 1.5 + min(1.0, max(0L, event.dwellTimeMs) / 60_000.0)
             "OPEN" -> 0.4
             "BOUNCE" -> -0.5
             "HIDE" -> -2.0
+            "DISLIKE" -> -2.5
             "UNSAVE" -> -1.0
             "BOOST_SOURCE" -> 2.0
             "MUTE_SOURCE" -> -3.0

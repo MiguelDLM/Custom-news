@@ -47,6 +47,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import com.museovirtualnacional.strogoff.data.local.dao.SearchHistoryDao
@@ -81,6 +82,7 @@ class NewsRepository(
     val searchHistory: Flow<List<SearchHistoryEntity>> = searchHistoryDao.getRecentSearches()
     val brokenFeeds: Flow<Set<String>> = settingsRepository.brokenFeeds
     val feedspotToken: Flow<String> = settingsRepository.feedspotToken
+    val unreadOnly: Flow<Boolean> = settingsRepository.unreadOnly
 
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -92,6 +94,18 @@ class NewsRepository(
 
     suspend fun setFeedFocusMode(mode: FeedFocusMode) {
         settingsRepository.setFeedFocusMode(mode.toKey())
+    }
+
+    suspend fun setUnreadOnly(enabled: Boolean) {
+        settingsRepository.setUnreadOnly(enabled)
+    }
+
+    suspend fun markAllAsRead() = withContext(Dispatchers.IO) {
+        articleDao.markAllAsRead()
+    }
+
+    suspend fun markCategoryAsRead(category: String) = withContext(Dispatchers.IO) {
+        articleDao.markCategoryAsRead(category)
     }
 
     fun getSavedArticles(): Flow<List<ArticleEntity>> = savedArticles
@@ -245,6 +259,38 @@ class NewsRepository(
         }
     }
 
+    suspend fun likeArticle(article: ArticleEntity) {
+        withContext(Dispatchers.IO) {
+            interactionEventDao.insertEvent(
+                InteractionEventEntity(
+                    articleId = article.id,
+                    feedId = null,
+                    articleLink = article.link,
+                    eventType = "LIKE",
+                    payload = article.title
+                )
+            )
+            articleDao.markReadByLink(article.link)
+            cachedSourceRecommendations = null
+        }
+    }
+
+    suspend fun dislikeArticle(article: ArticleEntity) {
+        withContext(Dispatchers.IO) {
+            interactionEventDao.insertEvent(
+                InteractionEventEntity(
+                    articleId = article.id,
+                    feedId = null,
+                    articleLink = article.link,
+                    eventType = "DISLIKE",
+                    payload = article.title
+                )
+            )
+            articleDao.hideArticle(article.id)
+            cachedSourceRecommendations = null
+        }
+    }
+
     suspend fun removeExplicitRule(targetType: String, targetValue: String) {
         withContext(Dispatchers.IO) {
             explicitRuleDao.deleteRule(targetType, targetValue)
@@ -298,13 +344,16 @@ class NewsRepository(
         articleDao.getRecentArticlesFlow(250),
         feedDao.getAllFeeds(),
         settingsRepository.keywordBlacklist,
-        userProfile
-    ) { articles, feeds, blacklist, profile ->
-        Quad(articles, feeds, blacklist, profile)
+        userProfile,
+        unreadOnly
+    ) { articles, feeds, blacklist, profile, onlyUnread ->
+        Pair(Quad(articles, feeds, blacklist, profile), onlyUnread)
     }
         .debounce(150L)
-        .map { (articles, feeds, blacklist, profile) ->
-            val filtered = filterArticles(articles, blacklist)
+        .map { (quad, onlyUnread) ->
+            val (articles, feeds, blacklist, profile) = quad
+            val unreadFiltered = if (onlyUnread) articles.filter { !it.isRead } else articles
+            val filtered = filterArticles(unreadFiltered, blacklist)
             val feedsById = feeds.associateBy { it.id }
             StoryClusterEngine.clusterArticles(
                 articles = filtered,
@@ -321,9 +370,10 @@ class NewsRepository(
         val contentFlow = combine(
             articleDao.getRecentArticlesFlow(250),
             feedDao.getAllFeeds(),
-            userProfile
-        ) { articles, feeds, profile ->
-            Triple(articles, feeds, profile)
+            userProfile,
+            unreadOnly
+        ) { articles, feeds, profile, onlyUnread ->
+            Quad(articles, feeds, profile, onlyUnread)
         }
         val prefFlow = combine(
             settingsRepository.keywordWhitelist,
@@ -336,11 +386,12 @@ class NewsRepository(
         combine(contentFlow, prefFlow) { content, prefs -> Pair(content, prefs) }
             .debounce(150L)
             .map { (content, prefs) ->
-                val (articles, feeds, profile) = content
+                val (articles, feeds, profile, onlyUnread) = content
                 val (whitelist, blacklist, rules, focusMode) = prefs
+                val visibleArticles = if (onlyUnread) articles.filter { !it.isRead } else articles
                 val feedsById = feeds.associateBy { it.id }
                 val clusters = StoryClusterEngine.clusterArticles(
-                    articles = articles,
+                    articles = visibleArticles,
                     feedsById = feedsById,
                     feedAffinities = profile.feedAffinities
                 )
@@ -484,8 +535,9 @@ class NewsRepository(
             articleDao.getArticlesByCategory(category)
         }
         
-        return combine(flow, settingsRepository.keywordBlacklist) { articles, blacklist ->
-            filterArticles(articles, blacklist)
+        return combine(flow, settingsRepository.keywordBlacklist, unreadOnly) { articles, blacklist, onlyUnread ->
+            val unreadFiltered = if (onlyUnread) articles.filter { !it.isRead } else articles
+            filterArticles(unreadFiltered, blacklist)
         }
     }
     
@@ -525,6 +577,126 @@ class NewsRepository(
             // Return a concise error message
             e.message ?: "Unknown error"
         }
+    }
+
+    suspend fun insertFeedDirect(
+        url: String,
+        title: String,
+        categories: List<String>,
+        country: String = "Global"
+    ) = withContext(Dispatchers.IO) {
+        feedDao.insertFeed(FeedEntity(url = url, title = title, categories = categories, country = country))
+        cachedSourceRecommendations = null
+    }
+
+    suspend fun discoverFeeds(pageUrl: String): List<Pair<String, String>> = withContext(Dispatchers.IO) {
+        rssParser.discoverFeedUrls(pageUrl)
+    }
+
+    suspend fun exportOpml(): String = withContext(Dispatchers.IO) {
+        val feeds = feedDao.getAllFeeds().first()
+        val grouped = feeds.groupBy { feed ->
+            feed.categories.firstOrNull()?.takeIf { it.isNotBlank() } ?: "General"
+        }
+        buildString {
+            append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+            append("<opml version=\"2.0\">\n")
+            append("  <head>\n")
+            append("    <title>Strogoff Feeds</title>\n")
+            append("  </head>\n")
+            append("  <body>\n")
+            for ((category, categoryFeeds) in grouped) {
+                val escapedCategory = escapeXml(category)
+                append("    <outline text=\"$escapedCategory\" title=\"$escapedCategory\">\n")
+                for (feed in categoryFeeds) {
+                    val escapedTitle = escapeXml(feed.title)
+                    val escapedUrl = escapeXml(feed.url)
+                    append("      <outline type=\"rss\" text=\"$escapedTitle\" title=\"$escapedTitle\" xmlUrl=\"$escapedUrl\"/>\n")
+                }
+                append("    </outline>\n")
+            }
+            append("  </body>\n")
+            append("</opml>\n")
+        }
+    }
+
+    suspend fun importOpml(opmlContent: String): Result<Int> = withContext(Dispatchers.IO) {
+        try {
+            val parser = android.util.Xml.newPullParser()
+            parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+            parser.setInput(java.io.StringReader(opmlContent))
+
+            val existingUrls = feedDao.getAllFeeds().first().map { it.url }.toMutableSet()
+            val categoryStack = ArrayDeque<String?>()
+            var addedCount = 0
+
+            var eventType = parser.eventType
+            while (eventType != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                when (eventType) {
+                    org.xmlpull.v1.XmlPullParser.START_TAG -> {
+                        if (parser.name.equals("outline", ignoreCase = true)) {
+                            var xmlUrl: String? = null
+                            var titleAttr: String? = null
+                            var textAttr: String? = null
+
+                            for (i in 0 until parser.attributeCount) {
+                                val attrName = parser.getAttributeName(i)
+                                val attrValue = parser.getAttributeValue(i)
+                                when {
+                                    attrName.equals("xmlUrl", ignoreCase = true) -> xmlUrl = attrValue
+                                    attrName.equals("title", ignoreCase = true) -> titleAttr = attrValue
+                                    attrName.equals("text", ignoreCase = true) -> textAttr = attrValue
+                                }
+                            }
+
+                            val cleanUrl = xmlUrl?.trim()
+                            val label = (titleAttr ?: textAttr)?.trim()?.takeIf { it.isNotEmpty() }
+
+                            if (!cleanUrl.isNullOrEmpty()) {
+                                val parentCategory = categoryStack.lastOrNull { !it.isNullOrBlank() } ?: "General"
+                                categoryStack.addLast(null)
+                                if (existingUrls.add(cleanUrl)) {
+                                    feedDao.insertFeed(
+                                        FeedEntity(
+                                            url = cleanUrl,
+                                            title = label ?: cleanUrl,
+                                            categories = listOf(parentCategory),
+                                            country = "Global"
+                                        )
+                                    )
+                                    addedCount++
+                                }
+                            } else {
+                                categoryStack.addLast(label)
+                            }
+                        }
+                    }
+                    org.xmlpull.v1.XmlPullParser.END_TAG -> {
+                        if (parser.name.equals("outline", ignoreCase = true) && categoryStack.isNotEmpty()) {
+                            categoryStack.removeLast()
+                        }
+                    }
+                }
+                eventType = parser.next()
+            }
+
+            if (addedCount > 0) {
+                cachedSourceRecommendations = null
+                repoScope.launch { syncFeeds() }
+            }
+            Result.success(addedCount)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun escapeXml(input: String): String {
+        return input
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&apos;")
     }
 
     suspend fun markFeedAsBroken(url: String) {
@@ -593,7 +765,9 @@ class NewsRepository(
             } else {
                 allFeeds
             }
-            val existingArticles = articleDao.getAllArticles().first().map { it.link }.toSet()
+            val existingArticles = articleDao.getRecentArticlesSince(
+                System.currentTimeMillis() - 30L * 24L * 3_600_000L
+            ).map { it.link }.toSet()
             val newlyInserted = mutableListOf<ArticleEntity>()
 
             val batchSize = if (isWifi) 8 else 3
