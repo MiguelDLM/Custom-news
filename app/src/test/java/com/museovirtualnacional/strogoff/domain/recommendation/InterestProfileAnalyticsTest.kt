@@ -48,4 +48,16 @@ class InterestProfileAnalyticsTest {
         assertTrue(snap.interestedTopics.isNotEmpty())
         assertEquals(2, snap.countriesBySignal.size)
     }
+
+    @Test
+    fun `extractDisplayTopics preserves multi-word entities and drops filler words`() {
+        val topics = InterestProfileAnalytics.extractDisplayTopics(
+            "Nuevo ataque contra Estados Unidos tras acuerdo con Donald Trump"
+        )
+        assertTrue(topics.contains("Estados Unidos"))
+        assertTrue(topics.contains("Donald Trump"))
+        assertTrue(topics.none { it.equals("Estados", ignoreCase = true) })
+        assertTrue(topics.none { it.equals("Unidos", ignoreCase = true) })
+        assertTrue(topics.none { it.equals("Ataque", ignoreCase = true) })
+    }
 }

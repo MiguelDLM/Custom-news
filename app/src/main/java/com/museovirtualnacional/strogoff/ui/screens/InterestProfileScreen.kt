@@ -286,43 +286,43 @@ private fun SourcesByCategoryCard(sources: List<SourceCategoryBreakdown>) {
             )
             sources.forEach { src ->
                 val pct = (src.shareFraction * 100).toInt()
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = src.title,
                             style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).padding(end = 12.dp)
                         )
                         Text(
                             text = "$pct%",
                             style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    // Full-width 100% category composition bar so narrow sources stay legible
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(10.dp)
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .height(12.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        horizontalArrangement = Arrangement.spacedBy(1.5.dp)
                     ) {
-                        // Scale bar length by shareFraction relative to top source
-                        val maxShare = (sources.firstOrNull()?.shareFraction ?: 1f).coerceAtLeast(0.01f)
-                        val widthRatio = (src.shareFraction / maxShare).coerceIn(0.08f, 1f)
-                        Row(modifier = Modifier.fillMaxWidth(widthRatio).fillMaxHeight()) {
-                            src.segments.forEach { seg ->
-                                Box(
-                                    modifier = Modifier
-                                        .weight(seg.fraction.coerceAtLeast(0.01f))
-                                        .fillMaxHeight()
-                                        .background(categoryGroupColor(seg.categoryGroup))
-                                )
-                            }
+                        src.segments.forEach { seg ->
+                            Box(
+                                modifier = Modifier
+                                    .weight(seg.fraction.coerceAtLeast(0.02f))
+                                    .fillMaxHeight()
+                                    .background(categoryGroupColor(seg.categoryGroup))
+                            )
                         }
                     }
                 }
@@ -451,8 +451,6 @@ private fun TopicsCard(
 
 @Composable
 private fun CountrySignalsCard(countries: List<CountrySignalBreakdown>) {
-    val maxTotal = (countries.maxOfOrNull { it.total } ?: 1).coerceAtLeast(1)
-
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -464,45 +462,45 @@ private fun CountrySignalsCard(countries: List<CountrySignalBreakdown>) {
                 fontWeight = FontWeight.SemiBold
             )
             countries.forEach { c ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = c.country,
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.width(38.dp)
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = c.country,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "${c.total}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(10.dp)
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .fillMaxWidth()
+                            .height(12.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        horizontalArrangement = Arrangement.spacedBy(1.5.dp)
                     ) {
-                        val widthRatio = (c.total.toFloat() / maxTotal.toFloat()).coerceIn(0.08f, 1f)
-                        Row(modifier = Modifier.fillMaxWidth(widthRatio).fillMaxHeight()) {
-                            if (c.readCount > 0) {
-                                Box(Modifier.weight(c.readCount.toFloat()).fillMaxHeight().background(ColorReadBlue))
-                            }
-                            if (c.likeCount > 0) {
-                                Box(Modifier.weight(c.likeCount.toFloat()).fillMaxHeight().background(ColorEconomy))
-                            }
-                            if (c.saveCount > 0) {
-                                Box(Modifier.weight(c.saveCount.toFloat()).fillMaxHeight().background(ColorTech))
-                            }
-                            if (c.dislikeCount > 0) {
-                                Box(Modifier.weight(c.dislikeCount.toFloat()).fillMaxHeight().background(ColorCoral))
-                            }
+                        if (c.readCount > 0) {
+                            Box(Modifier.weight(c.readCount.toFloat()).fillMaxHeight().background(ColorReadBlue))
+                        }
+                        if (c.likeCount > 0) {
+                            Box(Modifier.weight(c.likeCount.toFloat()).fillMaxHeight().background(ColorEconomy))
+                        }
+                        if (c.saveCount > 0) {
+                            Box(Modifier.weight(c.saveCount.toFloat()).fillMaxHeight().background(ColorTech))
+                        }
+                        if (c.dislikeCount > 0) {
+                            Box(Modifier.weight(c.dislikeCount.toFloat()).fillMaxHeight().background(ColorCoral))
                         }
                     }
-                    Text(
-                        text = "${c.total}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.width(26.dp)
-                    )
                 }
             }
             Row(

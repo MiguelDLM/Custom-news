@@ -70,6 +70,76 @@ object InterestProfileAnalytics {
         }
     }
 
+    private val DISPLAY_TOPIC_STOPWORDS = setOf(
+        // Spanish journalistic/generic words
+        "ataque", "ataques", "nuevo", "nueva", "nuevos", "nuevas", "dice", "dicen",
+        "tras", "hace", "año", "años", "mes", "meses", "día", "días", "semana", "hora", "horas",
+        "hoy", "ayer", "mañana", "ahora", "antes", "después", "desde", "hasta", "contra",
+        "sobre", "entre", "según", "bajo", "hacia", "como", "cómo", "cuándo", "dónde", "quién",
+        "este", "esta", "estos", "estas", "ese", "esa", "esos", "esas", "todo", "todos",
+        "toda", "todas", "otro", "otra", "otros", "otras", "mismo", "misma", "algo", "nada",
+        "pero", "para", "porque", "también", "solo", "sólo", "muy", "más", "menos", "mayor",
+        "mejor", "peor", "gran", "grande", "primer", "primera", "primero", "última", "último",
+        "últimas", "últimos", "parte", "caso", "casos", "forma", "modo", "vida", "mundo",
+        "país", "países", "gobierno", "noticia", "noticias", "reportan", "reporta",
+        "confirma", "confirman", "anuncia", "anuncian", "pide", "piden", "busca", "buscan",
+        "deja", "dejan", "llega", "llegan", "sale", "salen", "abre", "cierra", "sube", "baja",
+        "cae", "puede", "pueden", "será", "serán", "están", "está", "tiene", "tienen",
+        "hizo", "hacer", "van", "vas", "fue", "fueron", "sido", "son", "hay", "ver",
+        "video", "foto", "fotos", "envivo", "vivo", "resumen", "especial", "clave",
+        "millones", "mil", "ciento", "porciento", "personas", "gente", "estado", "estados",
+        "unido", "unidos", "unida", "unidas", "nacional", "internacional", "general",
+        // English journalistic/generic words
+        "the", "and", "for", "with", "that", "this", "from", "into", "over", "after",
+        "before", "about", "more", "less", "than", "then", "when", "where", "what", "which",
+        "will", "would", "could", "should", "have", "has", "had", "been", "being", "were",
+        "they", "their", "them", "your", "ours", "says", "said", "new", "year", "years",
+        "day", "days", "week", "news", "breaking", "update", "report", "reports", "attack",
+        "live", "video", "watch", "first", "last", "next", "back", "amid", "near", "still",
+        "united", "states", "world", "just", "now", "how", "why", "who", "you"
+    )
+
+    private val CAPITALIZED_PHRASE_REGEX = Regex(
+        """\b([A-ZÁÉÍÓÚÑ][a-záéíóúñ]+(?:\s+(?:de|del|la|las|los|y)?\s*[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+){1,2})\b"""
+    )
+
+    /**
+     * Extracts readable display topics (prioritizing multi-word proper-noun phrases like
+     * "Estados Unidos" or "Donald Trump", then filtering out generic headline filler words).
+     */
+    internal fun extractDisplayTopics(text: String): List<String> {
+        if (text.isBlank()) return emptyList()
+        val results = linkedSetOf<String>()
+        val consumedTokens = HashSet<String>()
+
+        // 1. Multi-word capitalized phrases (named entities / real topics)
+        for (match in CAPITALIZED_PHRASE_REGEX.findAll(text)) {
+            val phrase = match.value.trim().replace(Regex("\\s+"), " ")
+            val words = phrase.split(' ')
+            if (words.size in 2..3 && phrase.length in 5..32) {
+                val lowerWords = words.map { it.lowercase(Locale.ROOT) }
+                // Avoid starting/ending with connector words
+                if (lowerWords.first() !in setOf("de", "del", "la", "las", "los", "y", "en", "el", "un", "una")) {
+                    results.add(phrase)
+                    lowerWords.forEach { consumedTokens.add(it) }
+                }
+            }
+        }
+
+        // 2. Meaningful remaining single tokens
+        val singleTokens = TextTokenizer.normalizeAndTokenize(text).distinct()
+        for (token in singleTokens) {
+            val lower = token.lowercase(Locale.ROOT)
+            if (lower.length < 4) continue
+            if (lower in consumedTokens) continue
+            if (lower in DISPLAY_TOPIC_STOPWORDS) continue
+            if (lower.all { it.isDigit() }) continue
+            results.add(lower.replaceFirstChar { it.titlecase(Locale.getDefault()) })
+        }
+
+        return results.toList().take(5)
+    }
+
     fun build(
         events: List<InteractionEventEntity>,
         articlesById: Map<Long, ArticleEntity>,
@@ -131,15 +201,15 @@ object InterestProfileAnalytics {
                 catMap[group] = (catMap[group] ?: 0.0) + w
             }
 
-            // Topic breakdown
+            // Topic breakdown using clean entity/phrase extraction instead of raw split tokens
             val rawText = article?.title ?: event.payload.orEmpty()
             if (rawText.isNotBlank() && (isRead || isLike || isSave)) {
-                val tokens = TextTokenizer.normalizeAndTokenize(rawText).distinct().take(6)
-                for (token in tokens) {
+                val topics = extractDisplayTopics(rawText)
+                for (topic in topics) {
                     if (isRead) {
-                        topicReads[token] = (topicReads[token] ?: 0.0) + 1.0
+                        topicReads[topic] = (topicReads[topic] ?: 0.0) + 1.0
                     } else {
-                        topicEngagement[token] = (topicEngagement[token] ?: 0.0) + if (isSave) 2.0 else 1.5
+                        topicEngagement[topic] = (topicEngagement[topic] ?: 0.0) + if (isSave) 2.0 else 1.5
                     }
                 }
             }
