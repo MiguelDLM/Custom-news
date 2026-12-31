@@ -89,23 +89,50 @@ object InterestProfileAnalytics {
         "video", "foto", "fotos", "envivo", "vivo", "resumen", "especial", "clave",
         "millones", "mil", "ciento", "porciento", "personas", "gente", "estado", "estados",
         "unido", "unidos", "unida", "unidas", "nacional", "internacional", "general",
-        // English journalistic/generic words
+        // Common headline verbs (never meaningful standalone topics)
+        "rompe", "rompen", "arremete", "arremeten", "explota", "estalla", "lanza", "lanzan",
+        "advierte", "advierten", "revela", "revelan", "acusa", "acusan", "exige", "exigen",
+        "niega", "niegan", "promete", "prometen", "propone", "proponen", "aprueba", "aprueban",
+        "rechaza", "rechazan", "frena", "frenan", "logra", "logran", "pierde", "pierden",
+        "gana", "ganan", "marca", "marcan", "alcanza", "alcanzan", "enfrenta", "enfrentan",
+        "critica", "critican", "responde", "responden", "defiende", "defienden", "celebra",
+        "lamenta", "prepara", "preparan", "inicia", "inician", "termina", "terminan",
+        "queda", "quedan", "vuelve", "vuelven", "llama", "llaman", "evita", "evitan",
+        "causa", "causan", "genera", "generan", "provoca", "provocan", "alerta", "alertan",
+        "toma", "toman", "pone", "ponen", "sigue", "siguen", "hace", "hacen", "quiere",
+        "quieren", "debe", "deben", "afirma", "afirman", "asegura", "aseguran", "señala",
+        "señalan", "indica", "indican", "destaca", "destacan", "explica", "explican",
+        "cuenta", "cuentan", "muestra", "muestran", "presenta", "presentan", "envía",
+        "envían", "recibe", "reciben", "cambia", "cambian", "mantiene", "mantienen",
+        "recorta", "recortan", "aumenta", "aumentan", "reduce", "reducen", "ordena",
+        "arresta", "detiene", "detienen", "libera", "liberan", "descarta", "descartan",
+        "clima", "pronóstico", "pronostico", "tiempo",
+        // English journalistic/generic words & verbs
         "the", "and", "for", "with", "that", "this", "from", "into", "over", "after",
         "before", "about", "more", "less", "than", "then", "when", "where", "what", "which",
         "will", "would", "could", "should", "have", "has", "had", "been", "being", "were",
         "they", "their", "them", "your", "ours", "says", "said", "new", "year", "years",
         "day", "days", "week", "news", "breaking", "update", "report", "reports", "attack",
         "live", "video", "watch", "first", "last", "next", "back", "amid", "near", "still",
-        "united", "states", "world", "just", "now", "how", "why", "who", "you"
+        "united", "states", "world", "just", "now", "how", "why", "who", "you",
+        "slams", "blasts", "breaks", "warns", "reveals", "denies", "claims", "accuses",
+        "urges", "launches", "faces", "hits", "wins", "loses", "drops", "rises", "falls",
+        "shows", "sends", "calls", "keeps", "makes", "takes", "gives"
     )
 
     private val CAPITALIZED_PHRASE_REGEX = Regex(
         """\b([A-ZÁÉÍÓÚÑ][a-záéíóúñ]+(?:\s+(?:de|del|la|las|los|y)?\s*[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+){1,2})\b"""
     )
 
+    private val SINGLE_PROPER_NOUN_REGEX = Regex(
+        """\b([A-ZÁÉÍÓÚÑ][a-záéíóúñA-ZÁÉÍÓÚÑ]{2,})\b"""
+    )
+
     /**
-     * Extracts readable display topics (prioritizing multi-word proper-noun phrases like
-     * "Estados Unidos" or "Donald Trump", then filtering out generic headline filler words).
+     * Extracts readable display topics:
+     * 1. Multi-word capitalized phrases (e.g. "Estados Unidos", "Donald Trump").
+     * 2. Mid-sentence capitalized proper nouns (e.g. "Cuba", "México", "NASA").
+     * 3. Filtered lowercase nouns only as a last fallback, skipping generic headline verbs.
      */
     internal fun extractDisplayTopics(text: String): List<String> {
         if (text.isBlank()) return emptyList()
@@ -114,27 +141,50 @@ object InterestProfileAnalytics {
 
         // 1. Multi-word capitalized phrases (named entities / real topics)
         for (match in CAPITALIZED_PHRASE_REGEX.findAll(text)) {
-            val phrase = match.value.trim().replace(Regex("\\s+"), " ")
-            val words = phrase.split(' ')
+            var words = match.value.trim().replace(Regex("\\s+"), " ").split(' ')
+            // Strip a sentence-initial stopword/verb (e.g. "Arremete Cuba" -> "Cuba")
+            while (words.size > 1 && words.first().lowercase(Locale.ROOT) in DISPLAY_TOPIC_STOPWORDS &&
+                !(words.first().lowercase(Locale.ROOT) == "estados" && words.getOrNull(1)?.lowercase(Locale.ROOT) == "unidos")
+            ) {
+                words = words.drop(1)
+            }
+            val phrase = words.joinToString(" ")
+            val lowerWords = words.map { it.lowercase(Locale.ROOT) }
             if (words.size in 2..3 && phrase.length in 5..32) {
-                val lowerWords = words.map { it.lowercase(Locale.ROOT) }
-                // Avoid starting/ending with connector words
                 if (lowerWords.first() !in setOf("de", "del", "la", "las", "los", "y", "en", "el", "un", "una")) {
                     results.add(phrase)
                     lowerWords.forEach { consumedTokens.add(it) }
                 }
+            } else if (words.size == 1 && phrase.length >= 3 && lowerWords.first() !in DISPLAY_TOPIC_STOPWORDS) {
+                results.add(phrase)
+                consumedTokens.add(lowerWords.first())
             }
         }
 
-        // 2. Meaningful remaining single tokens
-        val singleTokens = TextTokenizer.normalizeAndTokenize(text).distinct()
-        for (token in singleTokens) {
-            val lower = token.lowercase(Locale.ROOT)
-            if (lower.length < 4) continue
+        // 2. Single capitalized proper nouns (skipping position 0 to avoid sentence-initial verbs)
+        for (match in SINGLE_PROPER_NOUN_REGEX.findAll(text)) {
+            if (match.range.first == 0) continue
+            val word = match.value.trim()
+            val lower = word.lowercase(Locale.ROOT)
             if (lower in consumedTokens) continue
             if (lower in DISPLAY_TOPIC_STOPWORDS) continue
-            if (lower.all { it.isDigit() }) continue
-            results.add(lower.replaceFirstChar { it.titlecase(Locale.getDefault()) })
+            if (lower.length < 3) continue
+            results.add(word)
+            consumedTokens.add(lower)
+        }
+
+        // 3. Fallback to remaining non-stopword tokens only if we found very few entities
+        if (results.size < 2) {
+            val singleTokens = TextTokenizer.normalizeAndTokenize(text).distinct()
+            for (token in singleTokens) {
+                val lower = token.lowercase(Locale.ROOT)
+                if (lower.length < 4) continue
+                if (lower in consumedTokens) continue
+                if (lower in DISPLAY_TOPIC_STOPWORDS) continue
+                if (lower.all { it.isDigit() }) continue
+                results.add(lower.replaceFirstChar { it.titlecase(Locale.getDefault()) })
+                if (results.size >= 3) break
+            }
         }
 
         return results.toList().take(5)

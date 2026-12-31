@@ -60,4 +60,28 @@ class InterestProfileAnalyticsTest {
         assertTrue(topics.none { it.equals("Unidos", ignoreCase = true) })
         assertTrue(topics.none { it.equals("Ataque", ignoreCase = true) })
     }
+
+    @Test
+    fun `extractDisplayTopics drops generic Spanish headline verbs and keeps proper nouns`() {
+        val topics = InterestProfileAnalytics.extractDisplayTopics(
+            "Arremete Cuba y rompe silencio frente a Donald Trump"
+        )
+        assertTrue(topics.contains("Cuba"))
+        assertTrue(topics.contains("Donald Trump"))
+        assertTrue(topics.none { it.equals("Arremete", ignoreCase = true) })
+        assertTrue(topics.none { it.equals("Rompe", ignoreCase = true) })
+    }
+
+    @Test
+    fun `StoryClusterEngine collapses repeated weather templates from same feed`() {
+        val feeds = mapOf(1 to FeedEntity(id = 1, title = "El Heraldo", url = "https://heraldo.test"))
+        val now = System.currentTimeMillis()
+        val articles = listOf(
+            ArticleEntity(id = 1L, feedId = 1, title = "Clima en Monterrey hoy", link = "https://h/1", description = null, imageUrl = null, pubDate = "", pubDateMillis = now),
+            ArticleEntity(id = 2L, feedId = 1, title = "Clima en Guadalajara hoy", link = "https://h/2", description = null, imageUrl = null, pubDate = "", pubDateMillis = now - 1000L),
+            ArticleEntity(id = 3L, feedId = 1, title = "Clima en Puebla hoy", link = "https://h/3", description = null, imageUrl = null, pubDate = "", pubDateMillis = now - 2000L)
+        )
+        val clusters = StoryClusterEngine.clusterArticles(articles, feeds, nowMillis = now)
+        assertEquals(1, clusters.size)
+    }
 }

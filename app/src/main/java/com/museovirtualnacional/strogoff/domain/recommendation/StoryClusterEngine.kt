@@ -108,10 +108,62 @@ object StoryClusterEngine {
             }
         }
 
-        return buckets.map { bucket ->
+        val built = buckets.map { bucket ->
             buildCluster(bucket.map { it.article }, feedsById, feedAffinities, nowMillis)
         }.sortedByDescending { it.topStoryScore }
+
+        // 1. Deduplicate repetitive template spam per source (e.g. 15 "Clima en ..." cards from one outlet)
+        val seenFeedTemplates = HashSet<String>()
+        val deduped = built.filter { cluster ->
+            val titleLower = cluster.primaryArticle.title.trim().lowercase()
+            val templateKey = TEMPLATE_PREFIXES.firstOrNull { titleLower.startsWith(it) }
+            if (templateKey == null) {
+                true
+            } else {
+                seenFeedTemplates.add("${cluster.primaryArticle.feedId}:$templateKey")
+            }
+        }
+
+        // 2. Anti-saturation greedy re-rank so one outlet never chains many cards consecutively
+        val remaining = deduped.toMutableList()
+        val result = ArrayList<StoryCluster>(deduped.size)
+        val recentFeedIds = ArrayDeque<Int>()
+        while (remaining.isNotEmpty()) {
+            var bestIdx = 0
+            var bestAdjusted = Double.NEGATIVE_INFINITY
+            val scanLimit = remaining.size.coerceAtMost(40)
+            for (i in 0 until scanLimit) {
+                val c = remaining[i]
+                val fid = c.primaryArticle.feedId
+                val repeats = recentFeedIds.count { it == fid }
+                val adjusted = c.topStoryScore - repeats * 0.9
+                if (adjusted > bestAdjusted) {
+                    bestAdjusted = adjusted
+                    bestIdx = i
+                }
+            }
+            val chosen = remaining.removeAt(bestIdx)
+            result.add(chosen)
+            recentFeedIds.addLast(chosen.primaryArticle.feedId)
+            if (recentFeedIds.size > 4) recentFeedIds.removeFirst()
+        }
+        return result
     }
+
+    private val TEMPLATE_PREFIXES = listOf(
+        "clima en ",
+        "el clima en ",
+        "pronóstico del tiempo",
+        "pronostico del tiempo",
+        "horóscopo ",
+        "horoscopo ",
+        "hoy no circula",
+        "precio del dólar",
+        "precio del dolar",
+        "así amaneció el dólar",
+        "asi amanecio el dolar",
+        "tipo de cambio"
+    )
 
     private fun buildCluster(
         members: List<ArticleEntity>,
