@@ -75,6 +75,7 @@ class NewsRepository(
     private val explicitRuleDao: ExplicitRuleDao
 ) {
     val tabOrder: Flow<List<String>> = settingsRepository.tabOrder
+    val hiddenCategories: Flow<Set<String>> = settingsRepository.hiddenCategories
     val feedFocusMode: Flow<FeedFocusMode> = settingsRepository.feedFocusMode.map { FeedFocusMode.fromKey(it) }
     val explicitRules: Flow<List<ExplicitRuleEntity>> = explicitRuleDao.getAllRules()
     
@@ -344,16 +345,31 @@ class NewsRepository(
         articleDao.getRecentArticlesFlow(250),
         feedDao.getAllFeeds(),
         settingsRepository.keywordBlacklist,
+        settingsRepository.hiddenCategories,
         userProfile,
         unreadOnly
-    ) { articles, feeds, blacklist, profile, onlyUnread ->
-        Pair(Quad(articles, feeds, blacklist, profile), onlyUnread)
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val articles = values[0] as List<ArticleEntity>
+        @Suppress("UNCHECKED_CAST")
+        val feeds = values[1] as List<FeedEntity>
+        @Suppress("UNCHECKED_CAST")
+        val blacklist = values[2] as Set<String>
+        @Suppress("UNCHECKED_CAST")
+        val hiddenCats = values[3] as Set<String>
+        val profile = values[4] as UserProfile
+        val onlyUnread = values[5] as Boolean
+        Triple(Quad(articles, feeds, blacklist, profile), onlyUnread, hiddenCats)
     }
         .debounce(150L)
-        .map { (quad, onlyUnread) ->
+        .map { (quad, onlyUnread, hiddenCats) ->
             val (articles, feeds, blacklist, profile) = quad
+            val hiddenLower = hiddenCats.map { it.trim().lowercase() }.toSet()
             val unreadFiltered = if (onlyUnread) articles.filter { !it.isRead } else articles
-            val filtered = filterArticles(unreadFiltered, blacklist)
+            val catFiltered = if (hiddenLower.isEmpty()) unreadFiltered else unreadFiltered.filter {
+                it.category.trim().lowercase() !in hiddenLower
+            }
+            val filtered = filterArticles(catFiltered, blacklist)
             val feedsById = feeds.associateBy { it.id }
             StoryClusterEngine.clusterArticles(
                 articles = filtered,
@@ -383,12 +399,18 @@ class NewsRepository(
         ) { whitelist, blacklist, rules, focusMode ->
             Quad(whitelist, blacklist, rules, focusMode)
         }
-        combine(contentFlow, prefFlow) { content, prefs -> Pair(content, prefs) }
+        combine(contentFlow, prefFlow, settingsRepository.hiddenCategories) { content, prefs, hiddenCats ->
+            Triple(content, prefs, hiddenCats)
+        }
             .debounce(150L)
-            .map { (content, prefs) ->
+            .map { (content, prefs, hiddenCats) ->
                 val (articles, feeds, profile, onlyUnread) = content
                 val (whitelist, blacklist, rules, focusMode) = prefs
-                val visibleArticles = if (onlyUnread) articles.filter { !it.isRead } else articles
+                val hiddenLower = hiddenCats.map { it.trim().lowercase() }.toSet()
+                val unreadArticles = if (onlyUnread) articles.filter { !it.isRead } else articles
+                val visibleArticles = if (hiddenLower.isEmpty()) unreadArticles else unreadArticles.filter {
+                    it.category.trim().lowercase() !in hiddenLower
+                }
                 val feedsById = feeds.associateBy { it.id }
                 val clusters = StoryClusterEngine.clusterArticles(
                     articles = visibleArticles,

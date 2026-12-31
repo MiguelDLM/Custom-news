@@ -91,19 +91,26 @@ fun HomeScreen(
     val feedsById = remember(feeds) { feeds.associateBy { it.id } }
     val searchHistory by newsRepository.searchHistory.collectAsState(initial = emptyList())
     val tabOrder by newsRepository.tabOrder.collectAsState(initial = emptyList())
+    val hiddenCategories by newsRepository.hiddenCategories.collectAsState(initial = emptySet())
 
     // Define all possible categories (as strings for display/tabs)
-    val visibleCategories: List<String> = remember(feeds, tabOrder) {
+    val visibleCategories: List<String> = remember(feeds, tabOrder, hiddenCategories) {
         val rawCategories = listOf("Top Stories", "For You", "Saved") +
             feeds.flatMap { it.categories }.distinct().sorted()
+        val hiddenLower = hiddenCategories.map { it.trim().lowercase() }.toSet()
 
         // Apply custom order if exists
-        if (tabOrder.isNotEmpty()) {
-            val ordered = tabOrder.filter { rawCategories.contains(it) }
-            val remaining = rawCategories.filter { !ordered.contains(it) }
-            ordered + remaining
+        val ordered = if (tabOrder.isNotEmpty()) {
+            val existing = tabOrder.filter { rawCategories.contains(it) }
+            val remaining = rawCategories.filter { !existing.contains(it) }
+            existing + remaining
         } else {
             rawCategories
+        }
+
+        ordered.filter { cat ->
+            cat == "Top Stories" || cat == "For You" || cat == "Saved" ||
+                cat.trim().lowercase() !in hiddenLower
         }
     }
 

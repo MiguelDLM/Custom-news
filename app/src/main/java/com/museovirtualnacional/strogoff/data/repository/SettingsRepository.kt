@@ -25,6 +25,7 @@ class SettingsRepository(private val context: Context) {
         val LAST_SYNC_KEY = longPreferencesKey("last_sync")
         // Hidden tabs feature removed - users can hide topics via kiosk/subscriptions now
         val TAB_ORDER_KEY = stringPreferencesKey("tab_order")
+        val HIDDEN_CATEGORIES_KEY = stringSetPreferencesKey("hidden_categories")
         
         // AdBlocker
         val ADBLOCK_ENABLED_LISTS_KEY = stringSetPreferencesKey("adblock_enabled_lists")
@@ -43,6 +44,8 @@ class SettingsRepository(private val context: Context) {
         val NOTIF_LAST_MORNING_DATE_KEY = stringPreferencesKey("notif_last_morning_date")
         val NOTIF_LAST_ALERT_AT_KEY = longPreferencesKey("notif_last_alert_at")
         val NOTIF_SENT_KEYS_KEY = stringSetPreferencesKey("notif_sent_keys")
+        val READER_FONT_KEY = stringPreferencesKey("reader_font")
+        val UNREAD_ONLY_KEY = booleanPreferencesKey("unread_only")
     }
 
     val textSize: Flow<Float> = context.dataStore.data.map { preferences ->
@@ -72,6 +75,10 @@ class SettingsRepository(private val context: Context) {
         } else {
             emptyList()
         }
+    }
+
+    val hiddenCategories: Flow<Set<String>> = context.dataStore.data.map { preferences ->
+        preferences[HIDDEN_CATEGORIES_KEY] ?: emptySet()
     }
 
     val theme: Flow<String> = context.dataStore.data.map { preferences ->
@@ -147,6 +154,14 @@ class SettingsRepository(private val context: Context) {
         preferences[NOTIF_SENT_KEYS_KEY] ?: emptySet()
     }
 
+    val readerFont: Flow<String> = context.dataStore.data.map { preferences ->
+        preferences[READER_FONT_KEY] ?: "serif"
+    }
+
+    val unreadOnly: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[UNREAD_ONLY_KEY] ?: false
+    }
+
     suspend fun setTheme(theme: String) {
         context.dataStore.edit { preferences ->
             preferences[THEME_KEY] = theme
@@ -188,6 +203,12 @@ class SettingsRepository(private val context: Context) {
     suspend fun setTabOrder(order: List<String>) {
         context.dataStore.edit { preferences ->
             preferences[TAB_ORDER_KEY] = JSONArray(order).toString()
+        }
+    }
+
+    suspend fun setHiddenCategories(categories: Set<String>) {
+        context.dataStore.edit { preferences ->
+            preferences[HIDDEN_CATEGORIES_KEY] = categories
         }
     }
     
@@ -279,6 +300,18 @@ class SettingsRepository(private val context: Context) {
             // Keep bounded so DataStore stays compact.
             val trimmed = if (current.size > 120) current.takeLast(120) else current
             preferences[NOTIF_SENT_KEYS_KEY] = trimmed.toSet()
+        }
+    }
+
+    suspend fun setReaderFont(font: String) {
+        context.dataStore.edit { preferences ->
+            preferences[READER_FONT_KEY] = font
+        }
+    }
+
+    suspend fun setUnreadOnly(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[UNREAD_ONLY_KEY] = enabled
         }
     }
 }
