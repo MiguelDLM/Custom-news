@@ -1,30 +1,33 @@
 package com.museovirtualnacional.strogoff.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
+import android.content.Context
+import android.content.Intent
+import android.webkit.WebView
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
+import com.museovirtualnacional.strogoff.NewsApplication
 import com.museovirtualnacional.strogoff.R
 import com.museovirtualnacional.strogoff.data.repository.NewsRepository
 import com.museovirtualnacional.strogoff.data.repository.ScriptRepository
 import com.museovirtualnacional.strogoff.ui.components.ScriptableWebView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.URI
@@ -40,15 +43,27 @@ fun ReaderScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val domain = try { URI(url).host ?: "" } catch (e: Exception) { "" }
-    
-    // State for scripts
-    var availableScriptsCount by remember { mutableStateOf(0) }
-    var showSuggestionBanner by remember { mutableStateOf(false) }
-    
+    val domain = try { URI(url).host ?: "" } catch (_: Exception) { "" }
+
     // Reader Mode State
     var isReaderMode by remember { mutableStateOf(true) }
     var readabilityScript by remember { mutableStateOf("") }
+    var cachedHtml by remember(url) { mutableStateOf<String?>(null) }
+
+    // Typography State
+    val prefs = remember { context.getSharedPreferences("reader_prefs", Context.MODE_PRIVATE) }
+    var readerFont by remember {
+        mutableStateOf(prefs.getString("reader_font", "serif") ?: "serif")
+    }
+    var showFontMenu by remember { mutableStateOf(false) }
+
+    // WebView navigation state
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var canGoBack by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = canGoBack) {
+        webViewRef?.goBack()
+    }
 
     // Reading session & bookmark state
     val enterTimeMillis = remember(url) { System.currentTimeMillis() }
@@ -56,7 +71,9 @@ fun ReaderScreen(
 
     LaunchedEffect(url) {
         newsRepository.recordArticleOpen(url)
-        isSaved = newsRepository.getArticleByLink(url)?.isSaved ?: false
+        val article = newsRepository.getArticleByLink(url)
+        isSaved = article?.isSaved ?: false
+        cachedHtml = article?.cachedHtml
     }
 
     DisposableEffect(url) {
@@ -71,39 +88,54 @@ fun ReaderScreen(
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             try {
-                readabilityScript = context.assets.open("readability.js").bufferedReader().use { it.readText() }
+                readabilityScript =
+                    context.assets.open("readability.js").bufferedReader().use { it.readText() }
             } catch (e: Exception) {
                 e.printStackTrace()
             }
         }
     }
-    
-    LaunchedEffect(domain) {
-        if (domain.isNotBlank()) {
-            val count = withContext(Dispatchers.IO) {
-                // Quick check for count (we might need a lighter query or just use the search logic)
-                scriptRepository.searchGreasyForkForDomain(domain).size
-            }
-            if (count > 0) {
-                availableScriptsCount = count
-                showSuggestionBanner = true
-                delay(3000) // Show for 3 seconds (2 requested, + fade buffer)
-                showSuggestionBanner = false
-            }
-        }
-    }
 
-    // Fallback title without relying on resource generation in CI runs
-    val titleText = if (domain.isBlank()) "Reading" else domain
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(titleText, style = MaterialTheme.typography.titleMedium) },
+                title = {},
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back") }
                 },
                 actions = {
+                    if (isReaderMode) {
+                        Box {
+                            IconButton(onClick = { showFontMenu = true }) {
+                                Icon(Icons.Default.TextFields, contentDescription = "Typography")
+                            }
+                            DropdownMenu(
+                                expanded = showFontMenu,
+                                onDismissRequest = { showFontMenu = false }
+                            ) {
+                                listOf(
+                                    "serif" to R.string.font_serif,
+                                    "sans-serif" to R.string.font_sans,
+                                    "monospace" to R.string.font_mono
+                                ).forEach { (fontKey, labelRes) ->
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(labelRes)) },
+                                        onClick = {
+                                            readerFont = fontKey
+                                            prefs.edit().putString("reader_font", fontKey).apply()
+                                            showFontMenu = false
+                                        },
+                                        trailingIcon = if (readerFont == fontKey) {
+                                            { Icon(Icons.Default.Check, contentDescription = null) }
+                                        } else null
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     IconButton(onClick = { isReaderMode = !isReaderMode }) {
                         Icon(
                             if (isReaderMode) Icons.Default.Public else Icons.Default.Description,
@@ -124,28 +156,21 @@ fun ReaderScreen(
                             tint = if (isSaved) MaterialTheme.colorScheme.primary else LocalContentColor.current
                         )
                     }
-                    
+
                     IconButton(onClick = {
                         scope.launch {
                             newsRepository.recordShareArticle(url)
                         }
-                        val sendIntent = android.content.Intent().apply {
-                            action = android.content.Intent.ACTION_SEND
-                            putExtra(android.content.Intent.EXTRA_TEXT, url)
+                        val sendIntent = Intent().apply {
+                            action = Intent.ACTION_SEND
+                            putExtra(Intent.EXTRA_TEXT, url)
                             type = "text/plain"
                         }
-                        context.startActivity(android.content.Intent.createChooser(sendIntent, null))
+                        context.startActivity(Intent.createChooser(sendIntent, null))
                     }) { Icon(Icons.Default.Share, "Share") }
-                    
+
                     IconButton(onClick = { onManageScripts(domain) }) {
-                        BadgedBox(badge = {
-                            if (availableScriptsCount > 0) {
-                                // Add offset or modify alignment if badge is cut off
-                                Badge(modifier = Modifier.offset(x = (-4).dp, y = 4.dp)) { Text("$availableScriptsCount") }
-                            }
-                        }) {
-                            Icon(Icons.Default.Code, "Scripts")
-                        }
+                        Icon(Icons.Default.Code, "Scripts")
                     }
                 }
             )
@@ -156,48 +181,24 @@ fun ReaderScreen(
                 url = url,
                 scriptRepository = scriptRepository,
                 isReaderMode = isReaderMode,
-                readabilityScript = readabilityScript
-            )
-            
-            // Non-invasive Banner
-            AnimatedVisibility(
-                visible = showSuggestionBanner,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp)
-            ) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text(
-                            text = "Scripts available ($availableScriptsCount)",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        Button(
-                            onClick = { onManageScripts(domain) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            modifier = Modifier.height(32.dp)
-                        ) {
-                            Text("View", style = MaterialTheme.typography.labelMedium)
-                        }
-                        IconButton(
-                            onClick = { showSuggestionBanner = false },
-                            modifier = Modifier.size(24.dp)
-                        ) {
-                            Icon(Icons.Default.Close, "Dismiss", tint = MaterialTheme.colorScheme.onPrimaryContainer)
-                        }
+                readabilityScript = readabilityScript,
+                isDarkTheme = isDarkTheme,
+                readerFont = readerFont,
+                cachedHtml = cachedHtml,
+                onCanGoBackChanged = { canGoBack = it },
+                onWebViewCreated = { webViewRef = it },
+                onContentExtracted = { html ->
+                    cachedHtml = html
+                    scope.launch(Dispatchers.IO) {
+                        try {
+                            (context.applicationContext as? NewsApplication)
+                                ?.database
+                                ?.articleDao()
+                                ?.updateCachedHtml(url, html)
+                        } catch (_: Exception) {}
                     }
                 }
-            }
+            )
         }
     }
 }
