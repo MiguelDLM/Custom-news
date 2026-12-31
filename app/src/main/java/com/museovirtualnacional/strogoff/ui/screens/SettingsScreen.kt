@@ -51,6 +51,7 @@ import org.json.JSONObject
 
 enum class SettingsPage {
     MAIN,
+    INTEREST_PROFILE,
     INTERFACE,
     NOTIFICATIONS,
     LANGUAGE,
@@ -77,6 +78,7 @@ fun SettingsScreen(
     
     when (currentPage) {
         SettingsPage.MAIN -> MainSettingsMenu(onBack, { currentPage = it }, onScriptManagerClick)
+        SettingsPage.INTEREST_PROFILE -> InterestProfileScreen(newsRepository) { currentPage = SettingsPage.MAIN }
         SettingsPage.INTERFACE -> InterfaceSettings(settingsRepository, newsRepository) { currentPage = SettingsPage.MAIN }
         SettingsPage.NOTIFICATIONS -> NotificationSettings(settingsRepository) { currentPage = SettingsPage.MAIN }
         SettingsPage.LANGUAGE -> LanguageSettings(settingsRepository) { currentPage = SettingsPage.MAIN }
@@ -102,6 +104,7 @@ fun MainSettingsMenu(onBack: () -> Unit, onNavigate: (SettingsPage) -> Unit, onS
         LazyColumn(modifier = Modifier.padding(padding)) {
             item {
                 SettingsCategoryHeader("General")
+                SettingsMenuItem(stringResource(R.string.interest_profile_title), Icons.Default.Insights, onClick = { onNavigate(SettingsPage.INTEREST_PROFILE) })
                 SettingsMenuItem(stringResource(R.string.notifications), Icons.Default.Notifications, onClick = { onNavigate(SettingsPage.NOTIFICATIONS) })
                 SettingsMenuItem("Language", Icons.Default.Language, onClick = { onNavigate(SettingsPage.LANGUAGE) })
                 SettingsMenuItem(stringResource(R.string.theme), Icons.Default.DarkMode, onClick = { onNavigate(SettingsPage.THEME) })

@@ -18,6 +18,8 @@ import com.museovirtualnacional.strogoff.data.local.entity.FeedEntity
 import com.museovirtualnacional.strogoff.data.local.entity.InteractionEventEntity
 import com.museovirtualnacional.strogoff.domain.model.Article
 import com.museovirtualnacional.strogoff.domain.recommendation.FeedFocusMode
+import com.museovirtualnacional.strogoff.domain.recommendation.InterestProfileAnalytics
+import com.museovirtualnacional.strogoff.domain.recommendation.InterestProfileSnapshot
 import com.museovirtualnacional.strogoff.domain.recommendation.SourceRecommendation
 import com.museovirtualnacional.strogoff.domain.recommendation.SourceRecommenderEngine
 import com.museovirtualnacional.strogoff.domain.recommendation.StoryCluster
@@ -297,6 +299,39 @@ class NewsRepository(
             explicitRuleDao.deleteRule(targetType, targetValue)
             cachedSourceRecommendations = null
         }
+    }
+
+    suspend fun unmuteKeyword(keyword: String) {
+        val clean = keyword.trim()
+        if (clean.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            explicitRuleDao.deleteRule("KEYWORD", clean)
+            val currentBlacklist = settingsRepository.keywordBlacklist.first()
+            val updated = currentBlacklist.filterNot { it.equals(clean, ignoreCase = true) }.toSet()
+            if (updated.size != currentBlacklist.size) {
+                settingsRepository.setKeywordBlacklist(updated)
+            }
+            cachedSourceRecommendations = null
+        }
+    }
+
+    suspend fun getInterestProfileSnapshot(): InterestProfileSnapshot = withContext(Dispatchers.Default) {
+        val sixtyDaysAgo = System.currentTimeMillis() - 60L * 24L * 3_600_000L
+        val events = withContext(Dispatchers.IO) { interactionEventDao.getRecentEventsOnce(sixtyDaysAgo) }
+        val articles = withContext(Dispatchers.IO) { articleDao.getAllArticlesOnce() }
+        val feeds = withContext(Dispatchers.IO) { feedDao.getAllFeeds().first() }
+        val whitelist = settingsRepository.keywordWhitelist.first()
+        val blacklist = settingsRepository.keywordBlacklist.first()
+        val rules = withContext(Dispatchers.IO) { explicitRuleDao.getAllRulesOnce() }
+
+        InterestProfileAnalytics.build(
+            events = events,
+            articlesById = articles.associateBy { it.id },
+            feedsById = feeds.associateBy { it.id },
+            whitelist = whitelist,
+            blacklist = blacklist,
+            explicitRules = rules
+        )
     }
 
     private fun recentEventsFlow(): Flow<List<InteractionEventEntity>> {

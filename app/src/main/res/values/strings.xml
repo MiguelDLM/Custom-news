@@ -122,4 +122,14 @@
     <string name="just_now">Just now</string>
     <string name="like_article">Like (interested in topic)</string>
     <string name="dislike_article">Dislike (less like this)</string>
+    <string name="interest_profile_title">My interest profile</string>
+    <string name="interest_profile_signals">%1$d signals</string>
+    <string name="interest_profile_empty">Interact with a few stories (read, like, save) to see your profile charts.</string>
+    <string name="chart_category_balance">Category balance</string>
+    <string name="chart_interest_label">Interest (Likes/Saves)</string>
+    <string name="chart_read_label">Actual reading</string>
+    <string name="chart_sources_by_category">Sources by category</string>
+    <string name="chart_interested_topics">Topics you follow</string>
+    <string name="chart_muted_topics">Muted topics</string>
+    <string name="chart_origin_signals">Origin &amp; signal type</string>
 </resources>
